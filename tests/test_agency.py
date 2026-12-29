@@ -1,3 +1,4 @@
+import json
 import re
 from concurrent.futures import Future
 from copy import deepcopy
@@ -398,7 +399,7 @@ class ConsoleTests(unittest.TestCase):
                 self.assertIn("Visor orbital en directo", page)
                 self.assertIn("Objeto rival · Aurora Orbital", page)
                 csrf = re.search(r'name="agency-token" content="([^"]+)"', page)[1]
-                headers = {"X-Agency-Token": csrf}
+                headers = {"X-Agency-Token": csrf, "X-Agency-Context": "horizonte"}
                 tick = client.post("/reloj?seccion=plan", headers=headers).json["orbit_view"]
                 self.assertEqual((tick["time"], tick["warp"]), (100, 100))
                 self.assertEqual(tick["utc"], "2026-01-01T00:01:40+00:00")
@@ -433,7 +434,7 @@ class ConsoleTests(unittest.TestCase):
                 self.assertIn("CubeSat 12U", page)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
                 fields = {
-                    "csrf": csrf, "seccion": "vehiculos", "nombre": "Nuevo Vega",
+                    "csrf": csrf, "seccion": "vehiculos", "nombre": "Nuevo Vega", "agencia_en_control": "horizonte",
                     "propulsor": "vega-p80", "etapa": "ninguna", "carga": "ixpe",
                 }
                 invalid = client.post("/orden/design", data={**fields, "propulsor": "ligero"})
@@ -480,27 +481,91 @@ class ConsoleTests(unittest.TestCase):
             reopened = app.test_client().get("/").get_data(as_text=True)
             self.assertIn("Órbita Sur", reopened)
 
-    def test_active_agency_cannot_found_another_even_with_enough_capital(self):
+    def test_foundation_and_switch_keep_agencies_operational_and_separate(self):
+        def alfa_group(client):
+            html = client.get("/agencia/plan").get_data(as_text=True)
+            data = re.search(r'id="orbital-snapshot"[^>]*>(.*?)</script>', html)[1]
+            return next(obj["group"] for obj in json.loads(data)["objects"] if obj["id"] == "2")
+
         with TemporaryDirectory() as folder:
             path = Path(folder) / "existing.sqlite3"
             with game(path, write=True) as state:
                 del state["needs_foundation"]
-                state["agencies"][state["player"]]["balance"] = 5_000_000
-                before = deepcopy(state)
-            fields = {"nombre": "Nueva", "emblema": "star", "color": "blue", "confirmar": "si"}
-            with self.assertRaisesRegex(AgencyError, "quiebra"):
-                found_agency(deepcopy(before), fields)
-            with patch.dict(app.config, {"GAME_DATABASE": path, "TESTING": True}):
+                action(state, "design", {
+                    "nombre": "Diseño original", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
+                })
+                action(state, "contract", {"contrato": "observacion"})
+                action(state, "launch", plan(contrato="observacion"))
+                advance(state, 780)
+                state["agencies"]["horizonte"]["balance"] = 800_000
+            with patch.dict(app.config, {"GAME_DATABASE": path, "BOT_DECISIONS": None, "TESTING": True}):
                 client = app.test_client()
                 page = client.get("/agencia/agencia").get_data(as_text=True)
-                self.assertNotIn('href="/fundar"', page)
-                self.assertEqual(client.get("/fundar").location, "/agencia/control")
-                fields["csrf"] = re.search(r'name="csrf" value="([^"]+)"', page)[1]
-                rejected = client.post("/fundar", data=fields, follow_redirects=True)
-                self.assertEqual(rejected.request.path, "/agencia/control")
-                self.assertIn("Solo puedes fundar otra agencia", rejected.get_data(as_text=True))
+                self.assertIn('href="/fundar"', page)
+                self.assertIn("Cargo total a Agencia Horizonte", client.get("/fundar").get_data(as_text=True))
+                csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
+                old_context = {"csrf": csrf, "agencia_en_control": "horizonte"}
+                fields = {**old_context, "nombre": "Nueva", "emblema": "star", "color": "blue"}
+                self.assertEqual(client.post("/fundar", data=fields).location, "/agencia/control")
+                with game(path) as state:
+                    founded = state["player"]
+                    self.assertNotEqual(founded, "horizonte")
+                    self.assertEqual(state["agencies"][founded]["balance"], 250_000)
+                    self.assertEqual(state["agencies"]["horizonte"]["balance"], 300_000)
+                    self.assertNotIn("closed_at", state["agencies"]["horizonte"])
+                    self.assertEqual(state["missions"]["2"]["status"], "orbit")
+                    self.assertEqual(state["objects"]["2"]["owner"], "horizonte")
+                self.assertNotIn("Diseño original", client.get("/agencia/vehiculos").get_data(as_text=True))
+                self.assertNotIn("Retirar Misión Alfa", client.get("/agencia/orbita").get_data(as_text=True))
+                self.assertEqual(alfa_group(client), "rival")
+                stale = client.post("/orden/rename", data={**old_context, "nombre": "Obsoleta"}, follow_redirects=True)
+                self.assertIn("La orden no se aplicó", stale.get_data(as_text=True))
+                headers = {"X-Agency-Token": csrf, "X-Agency-Context": "horizonte"}
+                self.assertEqual(client.post("/reloj?seccion=control", headers=headers).status_code, 409)
+                self.assertEqual(client.post("/fundar", data=fields).location, "/fundar")
+                context = {"csrf": csrf, "agencia_en_control": founded}
+                rejected = client.post("/fundar", data={
+                    **context, "nombre": "Sin fondos", "emblema": "star", "color": "blue",
+                })
+                self.assertEqual(rejected.status_code, 400)
+                self.assertIn("Fondos insuficientes", rejected.get_data(as_text=True))
+                client.post("/orden/contract", data={**context, "contrato": "observacion"})
+                invalid = client.post("/agencia/cambiar", data={**context, "destino": "aurora"}, follow_redirects=True)
+                self.assertIn("Selecciona una agencia operativa", invalid.get_data(as_text=True))
+                self.assertEqual(client.post("/agencia/cambiar", data={**context, "destino": "horizonte"}).status_code, 303)
+                self.assertIn("Diseño original", client.get("/agencia/vehiculos").get_data(as_text=True))
+                self.assertIn("Retirar Misión Alfa", client.get("/agencia/orbita").get_data(as_text=True))
+                self.assertEqual(alfa_group(client), "own")
             with game(path) as state:
-                self.assertEqual(state, before)
+                self.assertEqual(state["player"], "horizonte")
+                self.assertEqual(set(state["contracts"]["observacion"]["entries"]), {"horizonte", founded})
+                self.assertEqual(state["agencies"][founded]["name"], "Nueva")
+                self.assertEqual(len(state["agencies"]), 4)
+
+    def test_active_bankruptcy_falls_back_to_another_owned_agency(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "portfolio.sqlite3"
+            with game(path, write=True) as state:
+                del state["needs_foundation"]
+                state["agencies"]["horizonte"]["balance"] = 800_000
+                found_agency(state, {"nombre": "Nueva", "emblema": "star", "color": "blue"})
+                founded = state["player"]
+                state["agencies"][founded]["balance"] = 0
+                state.update(wall=100, warp=1000)
+            with patch.dict(app.config, {"GAME_DATABASE": path, "BOT_DECISIONS": None}), patch("app.time", return_value=101):
+                client = app.test_client()
+                page = client.get("/agencia/control").get_data(as_text=True)
+                csrf = re.search(r'name="agency-token" content="([^"]+)"', page)[1]
+                result = client.post("/reloj?seccion=control", headers={"X-Agency-Token": csrf, "X-Agency-Context": founded})
+                self.assertEqual(result.status_code, 409)
+                page = client.get("/agencia/agencia").get_data(as_text=True)
+                self.assertIn("Tu agencia quebró", page)
+                self.assertIn("Inoperativa · quiebra", page)
+                self.assertNotIn("Dirigir Nueva", page)
+            with game(path) as state:
+                self.assertEqual((state["player"], state["warp"]), ("horizonte", 0))
+                self.assertEqual(state["time"], state["agencies"][founded]["closed_at"])
+                self.assertGreater(state["agencies"]["horizonte"]["balance"], 0)
 
     def test_new_agency_cannot_reuse_the_name_of_the_bankrupt_one(self):
         state = initial_state()
@@ -530,7 +595,7 @@ class ConsoleTests(unittest.TestCase):
                 page = client.get("/agencia/control").get_data(as_text=True)
                 self.assertIn("Riesgo de quiebra", page)
                 csrf = re.search(r'name="agency-token" content="([^"]+)"', page)[1]
-                tick = client.post("/reloj?seccion=control", headers={"X-Agency-Token": csrf})
+                tick = client.post("/reloj?seccion=control", headers={"X-Agency-Token": csrf, "X-Agency-Context": "horizonte"})
                 self.assertEqual(tick.status_code, 409)
                 for page_url in ("/agencia/control", "/catalogo"):
                     self.assertEqual(client.get(page_url).location, "/fundar")
@@ -541,8 +606,9 @@ class ConsoleTests(unittest.TestCase):
                 self.assertIn("Comprar Misión Alfa", registry)
                 viewer = client.get("/agencia/plan").get_data(as_text=True)
                 self.assertIn('"group": "inactive"', viewer)
+                context = re.search(r'name="agencia_en_control" value="([^"]+)"', viewer)[1]
                 self.assertEqual(client.post("/orden/buy", data={
-                    "csrf": csrf, "seccion": "orbita", "id": "2",
+                    "csrf": csrf, "seccion": "orbita", "id": "2", "agencia_en_control": context,
                 }).status_code, 303)
                 self.assertIn("Retirar Misión Alfa", client.get("/agencia/orbita").get_data(as_text=True))
                 self.assertIn("Inoperativa desde", client.get("/agencia/acuerdos").get_data(as_text=True))
@@ -565,7 +631,7 @@ class ConsoleTests(unittest.TestCase):
                 self.assertIn("palette-turquoise", page.get_data(as_text=True))
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page.get_data(as_text=True))[1]
                 fields = {
-                    "csrf": csrf, "seccion": "agencia", "nombre": "Alfa", "color": "gold",
+                    "csrf": csrf, "seccion": "agencia", "nombre": "Alfa", "color": "gold", "agencia_en_control": "horizonte",
                     "emblema": "rocket", "sede": "Vigo", "lema": "Explorar",
                 }
                 self.assertEqual(client.post("/orden/identity", data={**fields, "lema": "x" * 101}).status_code, 400)
@@ -590,10 +656,10 @@ class ConsoleTests(unittest.TestCase):
             }, follow_redirects=True).get_data(as_text=True)
             self.assertIn("Control de misión", page)
             csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
-            fields = {"csrf": csrf, "seccion": "agencia"}
+            fields = {"csrf": csrf, "seccion": "agencia", "agencia_en_control": "horizonte"}
             self.assertEqual(client.post("/orden/rename", data={**fields, "nombre": "Alfa"}).status_code, 303)
             self.assertEqual(client.post("/orden/warp", data={**fields, "ritmo": "1000"}).status_code, 303)
-            tick = client.post("/reloj?seccion=orbita", headers={"X-Agency-Token": csrf})
+            tick = client.post("/reloj?seccion=orbita", headers={"X-Agency-Token": csrf, "X-Agency-Context": "horizonte"})
             self.assertEqual(tick.status_code, 200)
             self.assertIn("00:16:40", tick.json["clock"])
             self.assertIn("Atlas-1", tick.json["telemetry"])

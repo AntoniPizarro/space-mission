@@ -16,6 +16,7 @@
 {% macro fields() %}
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="seccion" value="{{ section }}">
+<input type="hidden" name="agencia_en_control" value="{{ state.player }}">
 {% endmacro %}
 {% set draft = draft|default({}) %}
 {% from "_branding.html" import icon, emblem %}
@@ -38,7 +39,7 @@
         <a href="{{ url_for('console', section=key) }}"{% if key == section %} aria-current="page"{% endif %}>{{ icon(section_icons[key]) }} {{ label }}</a>
         {% endfor %}
     </nav>
-    <main id="content" data-clock-url="{{ url_for('clock', seccion=section) }}" data-foundation-url="{{ url_for('foundation') }}">
+    <main id="content" data-clock-url="{{ url_for('clock', seccion=section) }}" data-agency="{{ state.player }}">
         <div class="hud">
             <div id="clock">{% with panel = "clock" %}{% include "_telemetry.html" %}{% endwith %}</div>
             <form class="warp" method="post" action="{{ url_for('order', kind='warp') }}" aria-label="Aceleración temporal">
@@ -179,6 +180,27 @@
         </section>
         {% elif section == "agencia" %}
         <p class="intro">Administra la identidad y consulta el coste por hora simulada. Los contratos financian nuevos vuelos.</p>
+        <section class="card">
+            <h2>Cartera de agencias</h2>
+            <p>Solo controlas la agencia al mando. Las demás conservan su propio capital, personal y misiones, y compiten por separado.</p>
+            <ul class="agency-portfolio">
+                {% for id, company in rules.owned_agencies(state).items() %}
+                <li>
+                    {{ emblem(company.identity.emblema, company.identity.color) }}
+                    <div><strong>{{ company.name }}</strong>
+                        <small>{% if rules.is_closed(company) %}Inoperativa · {{ company.closed_reason }}{% elif id == state.player %}Al mando{% else %}Operativa{% endif %}</small>
+                    </div>
+                    {% if id != state.player and not rules.is_closed(company) %}
+                    <form method="post" action="{{ url_for('switch_agency') }}">
+                        {{ fields() }}
+                        <button name="destino" value="{{ id }}" aria-label="Dirigir {{ company.name }}">Dirigir</button>
+                    </form>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            <a class="button" href="{{ url_for('foundation') }}">Fundar otra agencia</a>
+        </section>
         <form class="card" method="post" action="{{ url_for('order', kind='identity') }}">
             {{ fields() }}
             <h2>Identidad</h2>

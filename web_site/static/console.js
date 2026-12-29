@@ -19,11 +19,11 @@ async function tick() {
     try {
         const response = await fetch(content.dataset.clockUrl, {
             method: "POST",
-            headers: { "X-Agency-Token": token },
+            headers: { "X-Agency-Token": token, "X-Agency-Context": content.dataset.agency },
             signal: AbortSignal.timeout(4500),
         });
         if (response.status === 409) {
-            location.assign(content.dataset.foundationUrl);
+            location.reload();
             return;
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);

@@ -77,7 +77,8 @@ def upgrade_state(state):
     if "vela" in state["objects"]:
         state["objects"]["vela"].setdefault("kind", "Residuo orbital")
     if "agencies" in state:
-        state["agencies"][state["player"]].setdefault("identity", DEFAULT_IDENTITY.copy())
+        for agency in owned_agencies(state).values():
+            agency.setdefault("identity", DEFAULT_IDENTITY.copy())
         return state
     player = new_agency(state.pop("name"), "human")
     player["identity"] = DEFAULT_IDENTITY.copy()
@@ -112,8 +113,22 @@ def is_closed(agency):
     return agency.get("closed_at") is not None
 
 
+def owned_agencies(state):
+    if state.get("needs_foundation"):
+        return {}
+    return {key: agency for key, agency in state["agencies"].items() if agency["controller"] == "human"}
+
+
 def must_found(state):
     return bool(state.get("needs_foundation")) or is_closed(state["agencies"][state["player"]])
+
+
+def switch_agency(state, target):
+    agency = owned_agencies(state).get(target)
+    if agency is None or is_closed(agency):
+        raise AgencyError("Selecciona una agencia operativa de tu cartera.")
+    if target != state["player"]:
+        state.update(player=target, warp=0, wall=None)
 
 
 def runway(agency):
@@ -121,11 +136,15 @@ def runway(agency):
 
 
 def foundation_terms(state):
-    if state.get("needs_foundation"):
-        return {"previous": None, "cost": 0, "capital": config.STARTING_CAPITAL}
+    first = state.get("needs_foundation")
+    current = state["agencies"][state["player"]]
+    cost = 0 if first else config.FOUNDING_COST
+    sponsor_id = "" if first or is_closed(current) else state["player"]
     return {
-        "previous": state["agencies"][state["player"]], "cost": config.FOUNDING_COST,
-        "capital": config.STARTING_CAPITAL - config.FOUNDING_COST,
+        "previous": current if not first and not sponsor_id else None,
+        "sponsor_id": sponsor_id, "sponsor": current if sponsor_id else None,
+        "cost": cost, "capital": config.STARTING_CAPITAL - cost,
+        "debit": config.STARTING_CAPITAL if sponsor_id else 0,
     }
 
 
@@ -134,21 +153,21 @@ def money(amount):
 
 
 def found_agency(state, form):
-    if not must_found(state):
-        raise AgencyError("Solo puedes fundar otra agencia si la tuya quiebra.")
     terms = foundation_terms(state)
     label = name(form)
     if any(label.casefold() == agency["name"].casefold() for key, agency in state["agencies"].items()
-           if terms["previous"] or key != state["player"]):
+           if not state.get("needs_foundation") or key != state["player"]):
         raise AgencyError("Ya existe una agencia con ese nombre.")
     founded = new_agency(label, "human")
     update_identity(founded, form)
     founded["balance"] = terms["capital"]
-    if terms["previous"]:
+    if terms["sponsor"] is not None:
+        spend(terms["sponsor"], terms["debit"])
+    if not state.get("needs_foundation"):
         state["player"] = f"agencia-{identifier(state)}"
     state["agencies"][state["player"]] = founded
     state.pop("needs_foundation", None)
-    state["warp"] = 0
+    state.update(warp=0, wall=None)
     log(state, f"Fundación de {label}. Capital disponible: {money(terms['capital'])}.")
 
 
@@ -643,10 +662,12 @@ def bot_turn(state, actor, decide=None):
         prospect = state["agencies"][sender]
         reply_alliance(state, actor, prospect["balance"] >= 40_000 and (actor == "aurora" or prospect["wins"] > 0))
     elif actor == "meridiano" and agency["wins"] and not agency["alliance"]:
-        player = state["player"]
         busy = set(state["offers"]) | set(state["offers"].values())
-        if not state["agencies"][player]["alliance"] and not ({player, actor} & busy) and agency["balance"] >= 75_000:
-            action(state, "alliance", {"socio": player}, actor=actor)
+        if actor not in busy and agency["balance"] >= 75_000:
+            partner = next((key for key, candidate in owned_agencies(state).items()
+                            if key not in busy and not candidate["alliance"] and not is_closed(candidate)), None)
+            if partner is not None:
+                action(state, "alliance", {"socio": partner}, actor=actor)
 
     finished_objects = [
         obj_id for obj_id, obj in state["objects"].items()
@@ -791,7 +812,11 @@ def advance(state, seconds, *, decide=None):
             settle(state, decide)
             # An insertion exactly at the end of a tick still participates in collisions.
             if boundary == target and not collisions(state, boundary, boundary):
-                return
+                break
+    if is_closed(state["agencies"][state["player"]]):
+        replacement = next((key for key, agency in owned_agencies(state).items() if not is_closed(agency)), None)
+        if replacement is not None:
+            switch_agency(state, replacement)
 
 
 def sync_clock(state, wall, *, decide=None):

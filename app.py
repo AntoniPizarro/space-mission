@@ -72,18 +72,31 @@ def foundation():
         check_token(request.form.get("csrf", ""))
     try:
         with game(database, write=submitted) as state:
-            if not agency.must_found(state):
-                if submitted:
-                    flash("Solo puedes fundar otra agencia si la tuya quiebra.", "error")
-                return redirect(url_for("console", section="control"), code=303)
             terms = agency.foundation_terms(state)
             if not submitted:
                 return foundation_page(terms)
+            if request.form.get("agencia_en_control", "") != terms["sponsor_id"]:
+                flash("La agencia al mando cambió. Revisa los términos antes de fundar.", "error")
+                return redirect(url_for("foundation"), code=303)
             agency.found_agency(state, request.form)
     except agency.AgencyError as error:
         return foundation_page(terms, draft=request.form, error=str(error)), 400
     flash("Agencia fundada. Tu centro de control está listo.", "success")
     return redirect(url_for("console", section="control"), code=303)
+
+
+@app.post("/agencia/cambiar")
+def switch_agency():
+    check_token(request.form.get("csrf", ""))
+    try:
+        with game(app.config["GAME_DATABASE"], write=True) as state:
+            if request.form.get("agencia_en_control") != state["player"]:
+                raise agency.AgencyError("La agencia al mando cambió. Revisa tu selección.")
+            agency.switch_agency(state, request.form.get("destino"))
+            flash(f"Ahora diriges {state['agencies'][state['player']]['name']}.", "success")
+    except agency.AgencyError as error:
+        flash(str(error), "error")
+    return redirect(url_for("console", section="agencia"), code=303)
 
 
 @app.get("/site")
@@ -143,9 +156,16 @@ def order(kind):
         with game(app.config["GAME_DATABASE"], write=True) as state:
             if agency.must_found(state):
                 abort(409, description="Funda tu agencia antes de emitir órdenes.")
+            actor = state["player"]
+            if request.form.get("agencia_en_control") != actor:
+                flash("La orden no se aplicó: la agencia al mando cambió.", "error")
+                return redirect(url_for("console", section=section), code=303)
             agency.sync_clock(state, time(), decide=app.config["BOT_DECISIONS"])
             if agency.must_found(state):
                 return redirect(url_for("foundation"), code=303)
+            if state["player"] != actor:
+                flash("La orden no se aplicó: tu agencia quebró y otra tomó el mando.", "error")
+                return redirect(url_for("console", section=section), code=303)
             if kind == "preview":
                 plan = agency.flight_plan(state, request.form, preview=True)
                 return mission_console(
@@ -179,9 +199,15 @@ def clock():
     with game(app.config["GAME_DATABASE"], write=True) as state:
         if agency.must_found(state):
             abort(409, description="Funda tu agencia antes de avanzar el reloj.")
+        actor = state["player"]
+        if request.headers.get("X-Agency-Context") != actor:
+            abort(409, description="La agencia al mando cambió.")
         agency.sync_clock(state, time(), decide=app.config["BOT_DECISIONS"])
         if agency.must_found(state):
             return "La agencia ha quebrado.", 409
+        if state["player"] != actor:
+            flash("Tu agencia quebró. Ahora diriges otra agencia de tu cartera.", "error")
+            return "La agencia al mando cambió.", 409
     context = {"state": agency.console_state(state), "section": section,
                "rules": agency, "csrf": session["csrf"]}
     response = {
