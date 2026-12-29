@@ -1,0 +1,31 @@
+{% from "_branding.html" import emblem, icon %}
+{% set draft = draft|default({}) %}
+{% set logo = draft.get('emblema') if draft.get('emblema') in rules.EMBLEMS else state.identity.emblema %}
+{% set color = draft.get('color') if draft.get('color') in rules.PALETTES else state.identity.color %}
+<div class="identity-layout" data-identity-editor>
+    <div class="identity-preview" aria-hidden="true"
+         data-icon-url="{{ url_for('static', filename='mission-icons.svg') }}">
+        {{ emblem(logo, color) }}
+        <span>Vista previa</span>
+    </div>
+    <div>
+        <div class="fields">
+            <label>Nombre<input name="nombre" required maxlength="48" value="{{ draft.get('nombre', state.name) }}"></label>
+            <label>Sede <small>Opcional</small><input name="sede" maxlength="60" value="{{ draft.get('sede', state.identity.sede) }}"></label>
+            <label>Color<select name="color">
+                {% for key, label in rules.PALETTES.items() %}
+                <option value="{{ key }}"{% if key == color %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select></label>
+            <label class="identity-motto">Lema <small>Opcional</small><input name="lema" maxlength="100" value="{{ draft.get('lema', state.identity.lema) }}"></label>
+        </div>
+        <fieldset>
+            <legend>Logo</legend>
+            <div class="emblem-grid palette-{{ color }}">
+                {% for key, label in rules.EMBLEMS.items() %}
+                <label><input type="radio" name="emblema" value="{{ key }}"{% if key == logo %} checked{% endif %}><span>{{ icon(key) }}{{ label }}</span></label>
+                {% endfor %}
+            </div>
+        </fieldset>
+    </div>
+</div>

@@ -1,0 +1,9 @@
+{% macro game_points(key, part) -%}
+    {{ part.points ~ ' pts de carga' if key == 'payload' else '+' ~ part.points ~ ' pts de capacidad' }}
+{%- endmacro %}
+
+{% macro real_facts(part) %}
+    {% for label, value in part.facts %}
+    <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+    {% endfor %}
+{% endmacro %}

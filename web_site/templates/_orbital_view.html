@@ -1,0 +1,67 @@
+<section class="card orbital-view" id="orbital-view" data-registry-url="{{ url_for('console', section='orbita') }}" aria-labelledby="orbital-view-title">
+    <header>
+        <p class="eyebrow">Seguimiento · Sistema solar</p>
+        <h2 id="orbital-view-title">Visor orbital en directo</h2>
+        <p class="muted">Arrastra para girar. Selecciona un marcador o usa la lista para inspeccionarlo.</p>
+    </header>
+    <div class="orbital-navigation">
+        <label class="orbital-picker">Cuerpo central
+            <select id="celestial-center" aria-controls="orbital-canvas">
+                <option value="Sun">Sistema solar · Sol</option>
+                <optgroup label="Planetas y planetas enanos">
+                    {% for body in orbit_snapshot.bodies if body.parent == "Sun" %}
+                    <option value="{{ body.id }}"{% if body.id == "Earth" %} selected{% endif %}>{{ body.name }}</option>
+                    {% endfor %}
+                </optgroup>
+                {% for parent in orbit_snapshot.bodies if parent.parent == "Sun" %}
+                {% set moons = orbit_snapshot.bodies|selectattr('parent', 'equalto', parent.id)|sort(attribute='name') %}
+                {% if moons %}
+                <optgroup label="Lunas · {{ parent.name }}">
+                    {% for moon in moons %}<option value="{{ moon.id }}">{{ moon.name }}</option>{% endfor %}
+                </optgroup>
+                {% endif %}
+                {% endfor %}
+            </select>
+        </label>
+        <p class="muted">Fecha simulada: <time id="orbital-date" datetime="{{ orbit_snapshot.utc }}">{{ orbit_snapshot.utc }}</time></p>
+    </div>
+    <div class="orbital-layout">
+        <div class="orbital-scene">
+            <canvas id="orbital-canvas" role="img" aria-label="Tierra y objetos en órbita"></canvas>
+            <p class="orbital-time" id="orbital-time">Reloj de la partida</p>
+            <div class="orbital-controls" role="group" aria-label="Orientación y zoom del globo">
+                <button type="button" data-view="left" aria-label="Girar a la izquierda">←</button>
+                <button type="button" data-view="right" aria-label="Girar a la derecha">→</button>
+                <button type="button" data-view="up" aria-label="Girar hacia arriba">↑</button>
+                <button type="button" data-view="down" aria-label="Girar hacia abajo">↓</button>
+                <button type="button" data-view="out" aria-label="Alejar">−</button>
+                <button type="button" data-view="in" aria-label="Acercar">+</button>
+                <button type="button" data-view="reset">Restablecer</button>
+            </div>
+        </div>
+        <div class="orbital-inspector">
+            <ul class="orbital-legend" aria-label="Leyenda">
+                <li class="orbit-own">● Propios</li>
+                <li class="orbit-rival">◆ Rivales</li>
+                <li class="orbit-external">■ Externos</li>
+                <li class="orbit-inactive">○ Inoperativos</li>
+                <li class="orbit-natural">✦ Cuerpos naturales</li>
+            </ul>
+            <button type="button" id="celestial-info">Ver ficha del cuerpo central</button>
+            <label class="orbital-picker">Objeto rastreado
+                <select id="orbital-picker" aria-controls="orbital-details">
+                    <option value="">{{ 'Selecciona un objeto' if orbit_snapshot.objects else 'No hay objetos en órbita' }}</option>
+                    {% for obj in orbit_snapshot.objects %}<option value="{{ obj.id }}">{{ obj.name }} · {{ obj.agency or 'Sin agencia' }}</option>{% endfor %}
+                </select>
+            </label>
+            <div id="orbital-details" aria-live="polite">
+                <p class="muted">La ficha aparecerá al seleccionar un objeto.</p>
+            </div>
+            <p id="orbital-notice" class="muted" role="status" hidden></p>
+            <p id="celestial-scale" class="muted orbital-credit">Distancias y tamaños ajustados para su visualización.</p>
+            <p class="muted orbital-credit">Cartografía terrestre: <a href="https://www.naturalearthdata.com/">Natural Earth</a>.</p>
+            <noscript><p>El visor interactivo requiere JavaScript. Consulta el <a href="{{ url_for('console', section='orbita') }}">registro orbital</a>.</p></noscript>
+        </div>
+    </div>
+    <script type="application/json" id="orbital-snapshot" data-land-url="{{ url_for('static', filename='assets/earth-land.json') }}">{{ orbit_snapshot|tojson }}</script>
+</section>

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="agency-token" content="{{ csrf }}">
+    <title>{{ sections[section] }} · Space Mission</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='mission-logo.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='console.css') }}">
+    <script defer src="{{ url_for('static', filename='console.js') }}"></script>
+    {% if section == "agencia" %}<script defer src="{{ url_for('static', filename='identity.js') }}"></script>{% endif %}
+    {% if section == "vehiculos" %}<script defer src="{{ url_for('static', filename='vehicle-preview.js') }}"></script>{% endif %}
+    {% if section == "plan" %}<script defer src="{{ url_for('static', filename='orbital-view.js') }}"></script>{% endif %}
+</head>
+<body>
+{% macro fields() %}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="seccion" value="{{ section }}">
+{% endmacro %}
+{% set draft = draft|default({}) %}
+{% from "_branding.html" import icon, emblem %}
+{% set section_icons = {'control':'control', 'plan':'plan', 'vehiculos':'rocket', 'personal':'people', 'agencia':'agency', 'acuerdos':'contract', 'orbita':'orbit', 'calculos':'calculator'} %}
+<a class="skip" href="#content">Ir al contenido</a>
+<header class="masthead">
+    <div class="brand-lockup">
+        {{ emblem(state.identity.emblema, state.identity.color) }}
+        <div>
+            <p class="eyebrow">Space Mission / Dirección de vuelo</p>
+            <p class="brand">{{ state.name }}</p>
+            {% if state.identity.sede %}<p class="brand-detail">{{ state.identity.sede }}</p>{% endif %}
+        </div>
+    </div>
+    <a class="catalog-link" href="{{ url_for('catalog') }}">Catálogo de referencia ↗</a>
+</header>
+<div class="shell">
+    <nav class="tabs" aria-label="Secciones de la agencia">
+        {% for key, label in sections.items() %}
+        <a href="{{ url_for('console', section=key) }}"{% if key == section %} aria-current="page"{% endif %}>{{ icon(section_icons[key]) }} {{ label }}</a>
+        {% endfor %}
+    </nav>
+    <main id="content" data-clock-url="{{ url_for('clock', seccion=section) }}" data-foundation-url="{{ url_for('foundation') }}">
+        <div class="hud">
+            <div id="clock">{% with panel = "clock" %}{% include "_telemetry.html" %}{% endwith %}</div>
+            <form class="warp" method="post" action="{{ url_for('order', kind='warp') }}" aria-label="Aceleración temporal">
+                {{ fields() }}
+                {% for warp in rules.WARPS %}
+                <button name="ritmo" value="{{ warp }}" aria-pressed="{{ 'true' if warp == state.warp else 'false' }}">{{ warp ~ '×' if warp else 'Pausa' }}</button>
+                {% endfor %}
+            </form>
+            <p id="connection" class="muted" role="status" hidden></p>
+        </div>
+        <h1>{{ sections[section] }}</h1>
+        {% for category, text in get_flashed_messages(with_categories=true) %}
+        <p class="notice {{ category }}" role="alert">{{ text }}</p>
+        {% endfor %}
+        {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+
+        {% if section == "control" %}
+        {% if state.identity.lema %}<p class="motto">{{ state.identity.lema }}</p>{% endif %}
+        <p class="intro">Supervisa las fases de vuelo, las operaciones y el historial de la agencia.</p>
+        <p><a class="button primary" href="{{ url_for('console', section='plan') }}">Planificar misión</a></p>
+        {% elif section == "plan" %}
+        <p class="intro">Estima el rendimiento, el calendario y los encuentros antes de autorizar un vuelo.</p>
+        {% include "_orbital_view.html" %}
+        {% set available = rules.flight_designs(state) %}
+        {% if not available %}
+        <p class="notice">Primero <a href="{{ url_for('console', section='vehiculos') }}">guarda un diseño de vehículo</a>.</p>
+        {% else %}
+        <form class="card plan-form" method="post" action="{{ url_for('order', kind='preview') }}">
+            {{ fields() }}
+            <fieldset>
+                <legend>Orden de vuelo</legend>
+                <div class="fields">
+                    <label>Nombre de misión<input name="nombre" required maxlength="48" value="{{ draft.get('nombre', '') }}"></label>
+                    <label>Vehículo<select name="vehiculo">{% for key, design in available.items() %}<option value="{{ key }}"{% if key == draft.get('vehiculo') %} selected{% endif %}>{{ design.name }}</option>{% endfor %}</select></label>
+                    <label>Objetivo<select name="objetivo" id="objective"><option value="orbital">Inserción orbital</option><option value="suborbital"{% if draft.get('objetivo') == 'suborbital' %} selected{% endif %}>Vuelo suborbital</option></select></label>
+                    <label>Despegue en (min)<input type="number" name="espera" min="0" max="1440" step="1" value="{{ draft.get('espera', 0) }}" required></label>
+                    <label>Contrato asociado<select name="contrato"><option value="">Sin contrato</option>
+                        {% for key, details in rules.CONTRACTS.items() %}
+                        {% set race = state.contracts.get(key) %}
+                        {% if not race or race.state == 'open' or race.reopen <= state.time %}
+                        <option value="{{ key }}"{% if key == draft.get('contrato') %} selected{% endif %}>{{ details[0] }} · {{ details[1] }}{% if not race or race.state != 'open' or race.entries.get(state.player) != 'accepted' %} (solo evaluar){% endif %}</option>
+                        {% endif %}
+                        {% endfor %}
+                    </select></label>
+                </div>
+            </fieldset>
+            <fieldset id="orbit-fields">
+                <legend>Órbita circular objetivo</legend>
+                <div class="fields">
+                    {% for key, label, min, max, step, default in [
+                        ('altitud','Altitud (km)',180,2000,1,420), ('inclinacion','Inclinación (°)',0,180,0.1,51.6),
+                        ('nodo','Nodo ascendente (°)',0,360,0.1,0), ('fase','Fase al insertar (°)',0,360,0.1,90),
+                        ('horas','Operaciones tras la inserción (h)',1,168,0.1,6)] %}
+                    <label>{{ label }}<input type="number" name="{{ key }}" min="{{ min }}" max="{{ max }}" step="{{ step }}" value="{{ draft.get(key, default) }}" required></label>
+                    {% endfor %}
+                </div>
+                <p class="muted">El nodo orienta el plano; la fase fija la posición inicial dentro de ese plano. Dos vehículos a la misma altitud no están necesariamente en rumbo de colisión.</p>
+            </fieldset>
+            <p class="muted">Puedes evaluar un contrato sin inscribirte. Para programarlo, inscríbete primero en <a href="{{ url_for('console', section='acuerdos') }}">Acuerdos</a>.</p>
+            <div class="actions">
+                <button class="primary">Evaluar vuelo</button>
+                <button formaction="{{ url_for('order', kind='launch') }}">Programar</button>
+                <label class="inline"><input type="checkbox" name="aceptar" value="si"> Acepto el riesgo de fallo o encuentro</label>
+            </div>
+        </form>
+        {% endif %}
+        {% if preview %}
+        <section class="card" aria-labelledby="preview-title">
+            <h2 id="preview-title">Evaluación · {{ preview.name }}</h2>
+            <dl class="facts">
+                <div><dt>Coste</dt><dd>{{ preview.cost|credits }}</dd></div>
+                <div><dt>Margen de rendimiento</dt><dd>{{ "%+.2f"|format(preview.margin) }} pts</dd></div>
+                <div><dt>Despegue</dt><dd>T+ {{ preview.start|elapsed }}</dd></div>
+                {% if preview.period and not preview.failure %}
+                <div><dt>Inserción prevista</dt><dd>T+ {{ preview.transition|elapsed }}</dd></div>
+                <div><dt>Periodo orbital</dt><dd>{{ "%.1f"|format(preview.period / 60) }} min</dd></div>
+                {% endif %}
+                <div><dt>Final previsto</dt><dd>T+ {{ (preview.transition + 600 if preview.failure else preview.end)|elapsed }}</dd></div>
+            </dl>
+            <h3>Balance previsto</h3>
+            <dl class="facts">
+                <div><dt>Tiempo hasta terminar</dt><dd>{{ budget.seconds|elapsed }}</dd></div>
+                <div><dt>Gasto operativo durante el plan</dt><dd>{{ budget.overhead|credits }}</dd></div>
+                <div><dt>Resultado sin premio</dt><dd>{{ budget.net_without_prize|credits }}</dd></div>
+                <div><dt>Resultado si esperas ese mismo tiempo</dt><dd>{{ budget.net_if_waiting_same_time|credits }}</dd></div>
+                <div><dt>Capital restante sin premio</dt><dd>{{ budget.reserve|credits }}</dd></div>
+                <div><dt>Otros premios posibles durante el plan</dt><dd>{{ budget.other_possible_prizes|credits }}</dd></div>
+                {% if budget.deadline is not none %}
+                <div><dt>Premio si ganas</dt><dd>{{ budget.prize|credits }}</dd></div>
+                <div><dt>Resultado si ganas</dt><dd>{{ budget.net_if_won|credits }}</dd></div>
+                <div><dt>Diferencia frente a esperar si ganas</dt><dd>{{ budget.gain_vs_waiting_if_won|credits }}</dd></div>
+                <div><dt>Plazo del contrato</dt><dd>T+ {{ budget.deadline|elapsed }}</dd></div>
+                {% if budget.rival_finish is not none %}
+                <div><dt>Primer final previsto de un rival</dt><dd>T+ {{ budget.rival_finish|elapsed }}</dd></div>
+                {% endif %}
+                {% endif %}
+            </dl>
+            {% if not budget.affordable %}<p class="notice error">No tienes capital suficiente para autorizar el lanzamiento.</p>{% endif %}
+            {% if budget.affordable and budget.reserve < 0 %}<p class="notice error">Sin otros ingresos, la agencia quebraría antes de terminar este plan.</p>{% endif %}
+            {% if budget.rival_ahead %}<p class="notice">Un rival podría terminar antes o al mismo tiempo. El premio no está garantizado.</p>{% endif %}
+            {% if budget.deadline is not none and not budget.prize %}<p class="notice">El plan no cumple el objetivo dentro del plazo.</p>{% endif %}
+            <p class="muted">La estimación incluye la espera y todos los gastos operativos de la agencia durante ese tiempo. No suma compras ni ingresos futuros de otros vuelos.</p>
+            {% if preview.failure %}
+            <p class="notice error">{{ preview.failure }} Se prevé una trayectoria de retorno, sin satélite en órbita.</p>
+            {% elif preview.orbit %}
+            {% if encounters %}
+            <ul class="encounters">
+                {% for label, warning, impact in encounters %}
+                <li class="notice {{ 'error' if impact is not none else '' }}">{{ label }}: {% if impact is not none %}colisión prevista en T+ {{ impact|elapsed }}{% else %}paso a ≤ 5 km en T+ {{ warning|elapsed }}{% endif %}.</li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <p class="notice">No se detectan encuentros dentro del horizonte evaluado.</p>
+            {% endif %}
+            <p class="muted">Se examinan como mínimo las primeras 24 h en órbita, o toda la operación si dura más. El plan se calcula de nuevo al programar. Para mantener la hora prevista, evalúa con el reloj en pausa.</p>
+            {% else %}
+            <p class="notice">Vuelo de 15 min con recuperación. No se realizará inserción ni se añadirá un objeto al registro orbital.</p>
+            {% endif %}
+        </section>
+        {% endif %}
+        {% elif section == "vehiculos" %}
+        {% include "_vehicle_design.html" %}
+        {% elif section == "personal" %}
+        <p class="intro">Ingeniería habilita el diseño. Cada misión activa reserva una plaza de operaciones hasta terminar.</p>
+        <section class="card">
+            <h2>Plantilla</h2>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de personal">
+                <table><thead><tr><th>Puesto</th><th>Personal</th><th>Coste por persona / h</th><th>Ajustes</th></tr></thead>
+                <tbody>{% for key, role in rules.ROLES.items() %}
+                <tr><th scope="row">{{ role[0] }}</th><td>{{ state.staff[key] }}</td><td>{{ role[1]|credits }}</td><td>
+                    <form class="actions" method="post" action="{{ url_for('order', kind='hire') }}">{{ fields() }}
+                    <input type="hidden" name="puesto" value="{{ key }}">
+                    <button aria-label="Contratar: {{ role[0] }}">Contratar · 3 000 §</button>
+                    <button formaction="{{ url_for('order', kind='fire') }}" aria-label="Despedir: {{ role[0] }}">Despedir</button></form>
+                </td></tr>
+                {% endfor %}</tbody></table>
+            </div>
+        </section>
+        {% elif section == "agencia" %}
+        <p class="intro">Administra la identidad y consulta el coste por hora simulada. Los contratos financian nuevos vuelos.</p>
+        <form class="card" method="post" action="{{ url_for('order', kind='identity') }}">
+            {{ fields() }}
+            <h2>Identidad</h2>
+            {% include "_identity_fields.html" %}
+            <button class="primary">Guardar identidad</button>
+        </form>
+        <section class="card">
+            <h2>Presupuesto operativo</h2>
+            <dl class="facts">
+                <div><dt>Infraestructura / h</dt><dd>{{ 125|credits }}</dd></div>
+                <div><dt>Nómina / h</dt><dd>{{ (rules.upkeep(state) - 125)|credits }}</dd></div>
+                <div><dt>Total / h</dt><dd>{{ rules.upkeep(state)|credits }}</dd></div>
+            </dl>
+        </section>
+        {% elif section == "acuerdos" %}
+        <p class="intro">El primer equipo que complete el objetivo gana el contrato. Las demás agencias toman decisiones mientras avanza el reloj y sus vehículos comparten el mismo espacio orbital.</p>
+        {% elif section == "orbita" %}
+        <p class="intro">Los vehículos permanecen en el registro después de su misión. Ordenar su retirada cuesta 5 000 § y tarda 30 min simulados. Los objetos de agencias inoperativas se pueden comprar; el precio parte del coste de lanzamiento y baja con la antigüedad y las horas de operación.</p>
+        <p><a href="{{ url_for('console', section='calculos') }}">Calcular un encuentro entre dos objetos</a></p>
+        {% elif section == "calculos" %}
+        <p class="intro">Consulta los mismos cálculos que usan los bots. Para ver costes, margen, plazos y rivales, usa <a href="{{ url_for('console', section='plan') }}">Evaluar vuelo en Planificación</a>.</p>
+        <section class="card">
+            <h2>Encuentro orbital</h2>
+            <p>Selecciona dos objetos del registro, como un satélite y un objeto externo, y el horizonte que quieres revisar. La consulta no emite órdenes.</p>
+            {% if state.objects|length >= 2 %}
+            <form method="get" action="{{ url_for('console', section='calculos') }}">
+                <div class="fields">
+                    {% for key, label in [('primero', 'Primer objeto'), ('segundo', 'Segundo objeto')] %}
+                    <label>{{ label }}
+                        <select name="{{ key }}" required>
+                            <option value="">Selecciona un objeto</option>
+                            {% for id, obj in state.objects.items() %}
+                            <option value="{{ id }}"{% if draft.get(key) == id %} selected{% endif %}>{{ obj.name }}{% if obj.kind %} · {{ obj.kind }}{% endif %} · {{ obj.orbit.altitude }} km</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    {% endfor %}
+                    <label>Horizonte (h)<input name="horas" type="number" min="1" max="168" value="{{ draft.get('horas', 24) }}" required></label>
+                </div>
+                <button class="primary">Calcular encuentro</button>
+            </form>
+            {% else %}
+            <p>Se necesitan al menos dos objetos en el registro.</p>
+            {% endif %}
+            {% if comparison %}
+            <div class="notice">
+                <strong>{{ comparison.first }} × {{ comparison.second }}</strong>
+                <p>Intervalo evaluado: T+ {{ comparison.start|elapsed }} → T+ {{ comparison.end|elapsed }}.</p>
+                {% if comparison.impact is not none %}
+                <p>Colisión prevista en T+ {{ comparison.impact|elapsed }} (en {{ (comparison.impact - comparison.start)|elapsed }}).</p>
+                {% elif comparison.warning is not none %}
+                <p>Primer paso a 5 km o menos en T+ {{ comparison.warning|elapsed }}. No se prevé colisión.</p>
+                {% else %}
+                <p>No se prevén encuentros dentro del intervalo.</p>
+                {% endif %}
+            </div>
+            {% endif %}
+        </section>
+        {% endif %}
+        <div id="telemetry">{% with panel = section %}{% include "_telemetry.html" %}{% endwith %}</div>
+    </main>
+</div>
+<footer>Simulación local · telemetría y gestión de misiones</footer>
+</body>
+</html>

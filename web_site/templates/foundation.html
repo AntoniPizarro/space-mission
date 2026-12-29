@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Fundar una agencia · Space Mission</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='mission-logo.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='console.css') }}">
+    <script defer src="{{ url_for('static', filename='identity.js') }}"></script>
+</head>
+<body>
+<a class="skip" href="#content">Ir al contenido</a>
+<header class="masthead">
+    <div class="brand-lockup">
+        <img class="game-logo" src="{{ url_for('static', filename='mission-logo.svg') }}" width="48" height="48" alt="">
+        <div><p class="eyebrow">Simulador de gestión espacial</p><p class="brand">Space Mission</p></div>
+    </div>
+</header>
+<main id="content" class="shell foundation">
+    <p class="eyebrow">{{ 'Nueva etapa' if terms.previous else 'Nueva partida' }}</p>
+    <h1>Funda tu agencia espacial</h1>
+    {% if terms.previous %}
+    <p class="notice"><strong>{{ terms.previous.name }}</strong> dejó de operar por {{ terms.previous.closed_reason }} en T+ {{ terms.previous.closed_at|elapsed }}. Sus satélites siguen en órbita, inoperativos y en venta.</p>
+    {% else %}
+    <p class="intro">Elige el nombre y el logo de tu equipo. Podrás cambiarlos más adelante.</p>
+    {% endif %}
+    {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+    <form class="card" method="post" action="{{ url_for('foundation') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <h2>Identidad de la agencia</h2>
+        {% include "_identity_fields.html" %}
+        <dl class="facts">
+            <div><dt>Inversión de fundación</dt><dd>{{ terms.cost|credits if terms.cost else 'Gratis' }}</dd></div>
+            <div><dt>Capital para empezar</dt><dd>{{ terms.capital|credits }}</dd></div>
+        </dl>
+        {% if terms.previous %}<p class="muted">La inversión ya está descontada de los {{ rules.config.STARTING_CAPITAL|credits }} de financiación inicial.</p>{% endif %}
+        <button class="primary">Fundar agencia</button>
+    </form>
+</main>
+</body>
+</html>

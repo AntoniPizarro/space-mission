@@ -1,0 +1,7 @@
+{% macro icon(key) -%}
+<svg class="icon" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='mission-icons.svg') }}#{{ key }}"></use></svg>
+{%- endmacro %}
+
+{% macro emblem(key, color) -%}
+<span class="emblem palette-{{ color }}">{{ icon(key) }}</span>
+{%- endmacro %}

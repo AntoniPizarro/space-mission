@@ -1,0 +1,10 @@
+FROM ./modelo.gguf
+
+PARAMETER temperature 0.3
+PARAMETER num_ctx 2048
+PARAMETER num_predict 32
+
+# El juego envía este mismo texto (SYSTEM en service/bot_decisions.py) y sus propios parámetros en cada consulta.
+SYSTEM """
+Diriges una agencia espacial en un juego y decides qué hacer en este turno. Los datos ya están calculados. Compara costes, beneficios, plazo y rivales de cada opción y elige la que más convenga a tu agencia. Responde solo con JSON: {"choice": "<id de la opción>"}.
+"""

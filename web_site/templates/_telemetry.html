@@ -1,0 +1,131 @@
+{% macro fields() %}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="seccion" value="{{ section }}">
+{% endmacro %}
+{% if panel == "clock" %}
+<dl class="facts metrics" data-warp="{{ state.warp }}">
+    <div><dt>Tiempo de agencia</dt><dd>T+ {{ state.time|elapsed }}</dd></div>
+    <div><dt>Ritmo</dt><dd>{{ state.warp ~ '×' if state.warp else 'En pausa' }}</dd></div>
+    <div><dt>Capital</dt><dd>{{ state.balance|credits }}</dd></div>
+    <div><dt>Gasto operativo / h</dt><dd>{{ rules.upkeep(state)|credits }}</dd></div>
+    <div><dt>Autonomía sin ingresos</dt><dd>{{ rules.runway(state)|elapsed }}</dd></div>
+</dl>
+{% if rules.runway(state) < 48 * 3600 %}<p class="notice error">Riesgo de quiebra: la agencia cerrará si el capital baja de cero.</p>{% endif %}
+{% elif panel == "control" %}
+<section class="card">
+    <h2>Misiones</h2>
+    {% if state.missions %}
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de misiones">
+        <table><thead><tr><th>Misión</th><th>Estado</th><th>Próximo evento / resultado</th><th>Orden</th></tr></thead>
+        <tbody>
+        {% for id, mission in state.missions.items()|reverse %}
+        <tr><th scope="row">{{ mission.name }}<small>{{ state.agencies[mission.owner].name }} · {{ mission.target }} · {{ mission.design }}</small></th>
+        <td><span class="badge {{ mission.status }}">{{ rules.STATUS[mission.status] }}</span></td>
+        <td>
+            {% if mission.status in rules.FINISHED %}{{ mission.result }}
+            {% elif mission.status == 'scheduled' %}Despegue en {{ (mission.start - state.time)|elapsed }}
+            {% elif mission.status == 'ascent' %}Fin de ascenso en {{ ((mission.insertion if mission.orbit else mission.transition) - state.time)|elapsed }}
+            {% elif mission.status == 'insertion' %}Fin de inserción en {{ (mission.transition - state.time)|elapsed }}
+            {% elif mission.status == 'orbit' %}Fin de operaciones en {{ (mission.end - state.time)|elapsed }}<small>{{ mission.altitude }} km · vuelta de {{ "%.1f"|format(mission.period / 60) }} min</small>
+            {% else %}{{ 'Retorno' if mission.failure else 'Recuperación' }} en {{ (mission.end - state.time)|elapsed }}{% endif %}
+        </td>
+        <td>{% if mission.owner == state.player and mission.status in ('scheduled', 'ascent', 'insertion', 'flight') %}
+            <form method="post" action="{{ url_for('order', kind='abort') }}">{{ fields() }}<input type="hidden" name="id" value="{{ id }}"><button aria-label="Cancelar {{ mission.name }}">Cancelar</button></form>
+        {% else %}—{% endif %}</td></tr>
+        {% endfor %}
+        </tbody></table>
+    </div>
+    {% else %}<p>Aún no hay vuelos. Guarda un vehículo y programa tu primera misión.</p>{% endif %}
+</section>
+<section class="card">
+    <h2>Bitácora de operaciones</h2>
+    {% if state.events %}
+    <ol class="timeline">
+        {% for event in state.events %}<li><time>T+ {{ event.time|elapsed }}</time><span>{{ event.text }}</span></li>{% endfor %}
+    </ol>
+    {% else %}<p>Sin eventos registrados.</p>{% endif %}
+</section>
+{% elif panel == "orbita" %}
+<section class="card">
+    <h2>Objetos en órbita · {{ state.objects|length }}</h2>
+    {% if state.objects %}
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de órbitas">
+        <table><thead><tr><th>Objeto</th><th>Altitud</th><th>Inclinación</th><th>Nodo</th><th>Fase actual</th><th>Orden</th></tr></thead>
+        <tbody>
+        {% for id, obj in state.objects.items() %}
+        {% set orbit = rules.Orbit(**obj.orbit) %}
+        {% set sale = rules.valuation(state, obj) if rules.for_sale(state, obj) else none %}
+        <tr><th scope="row">{{ obj.name }}<small>{{ state.agencies[obj.owner].name if obj.owner else obj.kind|default('Catálogo externo') }}{% if obj.owner and rules.is_closed(state.agencies[obj.owner]) %} · Inoperativo{% endif %}</small></th>
+            <td>{{ orbit.altitude }} km</td><td>{{ orbit.inclination }}°</td><td>{{ orbit.node }}°</td>
+            <td>{{ "%.2f"|format((orbit.phase + (state.time - orbit.epoch) / orbit.period * 360) % 360) }}°</td>
+            <td>{% if obj.remove is not none %}Retirada en {{ (obj.remove - state.time)|elapsed }}
+            {% elif obj.owner == state.player %}
+                <form method="post" action="{{ url_for('order', kind='deorbit') }}">{{ fields() }}<input type="hidden" name="id" value="{{ id }}"><button aria-label="Retirar {{ obj.name }}">Retirar</button></form>
+            {% elif sale %}
+                <form method="post" action="{{ url_for('order', kind='buy') }}">{{ fields() }}<input type="hidden" name="id" value="{{ id }}"><button aria-label="Comprar {{ obj.name }} por {{ sale.price|credits }}"{% if state.balance < sale.price %} disabled{% endif %}>Comprar · {{ sale.price|credits }}</button></form>
+                <small>Coste {{ sale.cost|credits }} · {{ sale.age|elapsed }} en órbita · {{ sale.used|elapsed }} de uso{% if state.balance < sale.price %} · Capital insuficiente{% endif %}</small>
+            {% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody></table>
+    </div>
+    {% else %}<p>No se rastrean objetos en órbita.</p>{% endif %}
+</section>
+{% elif panel == "acuerdos" %}
+    <section class="card">
+        <h2>Agencias y alianzas</h2>
+        <p>Una alianza añade un 10 % a los premios de ambos socios. Quien propone paga 10 000 § al firmarla; el bot decide en su próximo turno simulado.</p>
+        {% set incoming = state.offers.get(state.player) %}
+        {% if incoming %}
+        <p class="notice">{{ state.agencies[incoming].name }} te propone una alianza.</p>
+        <form class="actions" method="post" action="{{ url_for('order', kind='alliance_reply') }}">
+            {{ fields() }}<button name="respuesta" value="aceptar">Aceptar alianza</button><button name="respuesta" value="rechazar">Rechazar alianza</button>
+        </form>
+        {% endif %}
+        {% if state.alliance %}
+        <form class="actions" method="post" action="{{ url_for('order', kind='alliance_end') }}">
+            {{ fields() }}<span>Alianza activa con {{ state.agencies[state.alliance].name }}.</span><button>Disolver alianza</button>
+        </form>
+        {% endif %}
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de agencias">
+            <table><thead><tr><th>Agencia</th><th>Estrategia</th><th>Capital</th><th>Misiones activas</th><th>Contratos ganados</th><th>Diplomacia</th></tr></thead>
+            <tbody>{% for id, agency in state.agencies.items() %}
+            <tr><th scope="row">{{ agency.name }}</th>
+                <td>{{ rules.BOT_PROFILES[id][1] if agency.controller == 'bot' else ('Tu agencia' if id == state.player else 'Agencia anterior') }}</td>
+                <td>{{ '—' if rules.is_closed(agency) else agency.balance|credits }}</td><td>{{ rules.active_missions(state, id) }}</td><td>{{ agency.wins }}</td>
+                <td>{% if rules.is_closed(agency) %}Inoperativa desde T+ {{ agency.closed_at|elapsed }}<small>{{ agency.closed_reason|capitalize }}</small>
+                {% elif id == state.player %}—
+                {% elif state.offers.get(id) == state.player %}Propuesta enviada
+                {% elif incoming == id %}Propuesta recibida
+                {% elif agency.alliance %}Aliada con {{ state.agencies[agency.alliance].name }}
+                {% elif not state.alliance and not incoming and state.player not in state.offers.values() %}
+                    <form method="post" action="{{ url_for('order', kind='alliance') }}">{{ fields() }}
+                        <button name="socio" value="{{ id }}" aria-label="Proponer alianza a {{ agency.name }}">Proponer alianza</button>
+                    </form>
+                {% else %}—{% endif %}</td>
+            </tr>{% endfor %}</tbody></table>
+        </div>
+    </section>
+<section class="card">
+    <h2>Contratos y competencias</h2>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de contratos">
+        <table><thead><tr><th>Contrato</th><th>Objetivo</th><th>Recompensa base</th><th>Plazo</th><th>Participantes</th><th>Estado</th></tr></thead>
+        <tbody>{% for key, contract in rules.CONTRACTS.items() %}
+        {% set current = state.contracts.get(key, {}) %}
+        <tr><th scope="row">{{ contract[0] }}</th><td>{{ contract[1] }}</td><td>{{ contract[2]|credits }}</td>
+            <td>{% if current.state == 'open' %}Restan {{ (current.deadline - state.time)|elapsed }}
+            {% elif current and current.reopen > state.time %}Nueva ronda en {{ (current.reopen - state.time)|elapsed }}
+            {% else %}{{ contract[3] // 3600 }} h desde la primera inscripción{% endif %}</td>
+            <td>{% for id, entry in current.get('entries', {}).items() %}<small>{{ state.agencies[id].name }}{% if current.state == 'open' %} · {{ 'en vuelo' if entry == 'assigned' else 'inscrita' }}{% endif %}</small>{% else %}—{% endfor %}</td>
+            <td>{% if current.state == 'open' and current.entries.get(state.player) == 'accepted' %}Inscrito
+            {% elif current.state == 'open' and current.entries.get(state.player) == 'assigned' %}En curso
+            {% else %}
+            {% if current.state == 'won' %}<small>Ganadora: {{ state.agencies[current.winner].name }}</small>{% elif current.state == 'expired' %}<small>Plazo agotado sin ganador</small>{% endif %}
+            {% if not current or current.state == 'open' or current.reopen <= state.time %}
+            <form method="post" action="{{ url_for('order', kind='contract') }}">{{ fields() }}<button name="contrato" value="{{ key }}" aria-label="Inscribirse en {{ contract[0] }}">Inscribirse</button></form>
+            {% endif %}
+            {% endif %}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+</section>
+{% endif %}
