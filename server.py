@@ -1,3 +1,5 @@
+"""Comprobación de arranque independiente; no es una API de la partida."""
+
 from flask import Flask
 
 import config

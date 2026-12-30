@@ -1,5 +1,5 @@
 {% from "_part_facts.html" import game_points, real_facts %}
-<p class="intro">Combina una primera etapa, una etapa superior opcional y una carga útil. Los diseños se reutilizan; cada vuelo se paga por separado.</p>
+<p class="intro">Diseña un lanzador y compra una unidad. La carga se prepara por separado en el <a href="{{ url_for('console', section='payloads') }}">Diseñador de carga útil</a>.</p>
 <div class="vehicle-workbench">
     <form class="card vehicle-form" method="post" action="{{ url_for('order', kind='design') }}" id="vehicle-design">
         {{ fields() }}
@@ -12,7 +12,7 @@
                 {% if key == 'upper' %}<option value="{{ no_upper }}"{% if selected == no_upper %} selected{% endif %}>Sin etapa superior</option>{% endif %}
                 {% for id, part in parts.items() %}
                 <option value="{{ id }}"{% if id == selected or (selected not in parts and selected != no_upper and loop.first) %} selected{% endif %}
-                        data-part='{{ {"programme": part.programme, "source": part.source, "facts": part.facts, "points": game_points(key, part)|string, "cost": part.cost|credits}|tojson }}'>{{ part.name }}</option>
+                        data-part='{{ {"programme": part.programme, "source": part.source, "facts": part.facts, "points": game_points(key, part)|string, "cost": part.cost|credits, "fairing": fairings.get(id), "capacity": upper_limits.get(id)}|tojson }}'>{{ part.name }}{% if key == 'upper' %} · {{ upper_limits[id] }} kg máx.{% endif %}</option>
                 {% endfor %}
             </select></label>
             {% endfor %}
@@ -35,14 +35,15 @@
                     <div data-part-details{% if not part %} hidden{% endif %}>
                         <p class="muted" data-programme>{{ part.programme if part }}</p>
                         <dl class="facts part-facts" data-real-facts>{% if part %}{{ real_facts(part) }}{% endif %}</dl>
-                        <p class="module-game"><strong>Juego ·</strong> <span data-game>{{ game_points(key, part) ~ ' · ' ~ (part.cost|credits) ~ ' por vuelo' if part }}</span></p>
-                        <a data-source{% if part %} href="{{ part.source }}"{% endif %}>Consultar ficha original</a>
+                        <p class="module-game"><strong>Juego ·</strong> <span data-game>{{ game_points(key, part) ~ ' · ' ~ (part.cost|credits) ~ ' por unidad' if part }}</span></p>
+                        <a data-source{% if part and part.source %} href="{{ part.source }}"{% else %} hidden{% endif %}>Consultar ficha original</a>
                     </div>
                     {% if key == 'upper' %}<p class="muted" data-no-part{% if part %} hidden{% endif %}>No hay etapa de inserción. El diseño no podrá circularizar.</p>{% endif %}
                 </div>
             </li>
             {% endfor %}
         </ol>
+        <p data-launcher-limits aria-live="polite"></p>
     </section>
 </div>
 <section class="card">
@@ -53,17 +54,43 @@
     <p class="notice">Los diseños del catálogo retirado se conservan como referencia. Las misiones programadas no cambian; para volar de nuevo, guarda un diseño con piezas actuales.</p>
     {% endif %}
     <div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de vehículos">
-        <table><thead><tr><th>Diseño</th><th>Componentes (de arriba abajo)</th><th>Coste por vuelo</th><th>Orden</th></tr></thead>
+        <table><thead><tr><th>Diseño</th><th>Componentes (de arriba abajo)</th><th>Coste por unidad</th><th>Orden</th></tr></thead>
         <tbody>{% for id, design in state.designs.items() %}
         <tr><th scope="row">{{ design.name }}</th>
             {% if id in active %}
-            <td>{% for _, key, _, parts in slots %}{{ parts[design[key]].name if design[key] in parts else 'Sin etapa superior' }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+            {% set limits = rules.launcher_limits(design) %}
+            <td>{% for _, key, _, parts in slots %}{{ parts[design[key]].name if design[key] in parts else 'Sin etapa superior' }}{% if not loop.last %} · {% endif %}{% endfor %}
+                {% if 'payload' in design %}<small>Carga histórica incluida</small>
+                {% else %}<small>Cofia: {{ limits.mass }} kg · Ø {{ limits.diameter }} × {{ limits.height }} m</small>{% endif %}</td>
             <td>{{ rules.design_cost(design)|credits }}</td>
             {% else %}
             <td>Catálogo retirado</td><td>—</td>
             {% endif %}
-            <td><form method="post" action="{{ url_for('order', kind='discard_design') }}">{{ fields() }}<input type="hidden" name="id" value="{{ id }}"><button aria-label="Archivar {{ design.name }}">Archivar</button></form></td></tr>
+            <td><form class="actions" method="post" action="{{ url_for('order', kind='discard_design') }}">{{ fields() }}<input type="hidden" name="id" value="{{ id }}">
+                {% if id in active %}<button formaction="{{ url_for('order', kind='manufacture') }}">Comprar unidad</button>{% endif %}
+                <button aria-label="Archivar {{ design.name }}">Archivar</button>
+            </form></td></tr>
         {% endfor %}</tbody></table>
     </div>
     {% else %}<p>Aún no hay diseños.</p>{% endif %}
 </section>
+<section class="card">
+    <h2>Inventario de lanzadores</h2>
+    {% for id, unit in state.vehicles.items() if unit.owner == state.player %}
+    <div class="stock-row">
+        <strong>{{ unit.design.name }}</strong>
+        {% if unit.reserved %}<span>Reservada</span>
+        {% elif unit.price is not none %}
+        <form class="actions" method="post" action="{{ url_for('order', kind='unlist_vehicle') }}">{{ fields() }}
+            <span>En venta por {{ unit.price|credits }}</span><button name="id" value="{{ id }}">Retirar oferta</button>
+        </form>
+        {% else %}
+        <form class="actions" method="post" action="{{ url_for('order', kind='list_vehicle') }}">{{ fields() }}
+            <label>Precio <input type="number" name="price" value="{{ unit.cost }}" min="1" max="10000000" required></label>
+            <button name="id" value="{{ id }}">Poner en venta</button>
+        </form>
+        {% endif %}
+    </div>
+    {% else %}<p>No hay unidades en el almacén.</p>{% endfor %}
+</section>
+{% include "_payload_stock.html" %}

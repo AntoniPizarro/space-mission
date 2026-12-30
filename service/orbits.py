@@ -9,19 +9,22 @@ WARNING_KM = 5
 
 @dataclass(frozen=True)
 class Orbit:
-    altitude: int
+    altitude: float
     inclination: float
     node: float
     phase: float
     epoch: float
+    body: str = "Earth"
+    body_radius: float = EARTH_RADIUS_KM
+    mu: float = EARTH_MU
 
     @property
     def radius(self):
-        return EARTH_RADIUS_KM + self.altitude
+        return self.body_radius + self.altitude
 
     @property
     def speed(self):
-        return sqrt(EARTH_MU / self.radius)
+        return sqrt(self.mu / self.radius)
 
     @property
     def period(self):
@@ -40,7 +43,7 @@ class Orbit:
 
 def first_approach(a: Orbit, b: Orbit, start: float, end: float, limit: float):
     """Find the first sampled entry, pruning intervals that cannot reach the limit."""
-    if start > end or abs(a.radius - b.radius) > limit:
+    if a.body != b.body or start > end or abs(a.radius - b.radius) > limit:
         return None
 
     def separation(time):

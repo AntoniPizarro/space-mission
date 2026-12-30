@@ -10,8 +10,10 @@ function renderPart(select) {
     if (!part) return;
 
     panel.querySelector("[data-programme]").textContent = part.programme;
-    panel.querySelector("[data-game]").textContent = `${part.points} · ${part.cost} por vuelo`;
-    panel.querySelector("[data-source]").href = part.source;
+    panel.querySelector("[data-game]").textContent = `${part.points} · ${part.cost} por unidad`;
+    const source = panel.querySelector("[data-source]");
+    source.hidden = !part.source;
+    if (part.source) source.href = part.source;
     panel.querySelector("[data-real-facts]").replaceChildren(...part.facts.map(([label, value]) => {
         const row = document.createElement("div");
         const term = document.createElement("dt");
@@ -23,7 +25,18 @@ function renderPart(select) {
     }));
 }
 
-for (const select of document.querySelectorAll("#vehicle-design select[aria-controls]")) {
-    select.addEventListener("change", () => renderPart(select));
-    window.addEventListener("pageshow", () => renderPart(select));
+const launcher = document.querySelector("#vehicle-design");
+function renderLimits() {
+    const core = JSON.parse(launcher.elements.propulsor.selectedOptions[0].dataset.part);
+    const upper = launcher.elements.etapa.selectedOptions[0].dataset.part;
+    const [mass, diameter, height] = core.fairing;
+    const allowed = upper ? Math.min(mass, JSON.parse(upper).capacity) : mass;
+    document.querySelector("[data-launcher-limits]").textContent =
+        `Cofia útil: ${allowed} kg · Ø ${diameter} × ${height} m`;
+}
+
+for (const select of launcher.querySelectorAll("select[aria-controls]")) {
+    const render = () => { renderPart(select); renderLimits(); };
+    select.addEventListener("change", render);
+    render();
 }

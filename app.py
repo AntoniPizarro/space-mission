@@ -1,13 +1,14 @@
 from secrets import compare_digest, token_urlsafe
+from sqlite3 import OperationalError
 from time import time
 
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 
 import config
-from service import agency, orbital_view
-from service.bot_decisions import OllamaDecisions
-from service.game_store import game
-from service.parts import DESIGN_SLOTS, NO_UPPER
+from service import agency, launch_camera, orbital_view
+from service.flight_profiles import earth_transfer, map_body
+from service.game_store import game, is_contention
+from service.parts import FAIRINGS, LAUNCHER_SLOTS, NO_UPPER, UPPER_MASS_LIMITS
 from web_site.catalog import ALL_PARTS, CATEGORIES
 
 app = Flask(
@@ -17,14 +18,23 @@ app.config.from_mapping(
     SECRET_KEY=token_urlsafe(32),
     SESSION_COOKIE_SAMESITE="Lax",
     GAME_DATABASE=config.GAME_DATABASE,
-    BOT_DECISIONS=OllamaDecisions(config.OLLAMA_MODEL) if config.OLLAMA_MODEL else None,
 )
 
 SECTIONS = {
-    "control": "Control de misión", "plan": "Planificación", "vehiculos": "Vehículos",
-    "personal": "Personal", "agencia": "Agencia", "acuerdos": "Acuerdos",
-    "orbita": "Registro orbital", "calculos": "Calculadoras",
+    "control": "Control de misión", "plan": "Planificación", "vehiculos": "Almacén de vehículos",
+    "payloads": "Diseñador de carga útil",
+    "market": "Mercado abierto", "missions": "Misiones", "agencia": "Agencia",
+    "personal": "Personal", "acuerdos": "Acuerdos", "map": "Mapa del Sistema Solar",
+    "orbita": "Registro orbital", "calculos": "Calculadora",
 }
+
+
+@app.errorhandler(OperationalError)
+def database_error(error):
+    if not is_contention(error):
+        raise error
+    app.logger.warning("Partida temporalmente ocupada: %s", error)
+    return "La partida está ocupada. Inténtalo de nuevo.", 503, {"Retry-After": "1"}
 
 
 @app.template_filter("elapsed")
@@ -48,8 +58,10 @@ def check_token(value):
 
 def mission_console(state, section, **extra):
     if section == "vehiculos":
-        extra.update(slots=DESIGN_SLOTS, no_upper=NO_UPPER)
-    if section == "plan":
+        extra.update(slots=LAUNCHER_SLOTS, no_upper=NO_UPPER, fairings=FAIRINGS, upper_limits=UPPER_MASS_LIMITS)
+    if section == "control":
+        extra["launch_view"] = launch_camera.snapshot(state)
+    if section in {"plan", "map"}:
         extra["orbit_snapshot"] = orbital_view.snapshot(state)
     return render_template(
         "console.html", state=agency.console_state(state), section=section, sections=SECTIONS, rules=agency,
@@ -72,6 +84,8 @@ def foundation():
         check_token(request.form.get("csrf", ""))
     try:
         with game(database, write=submitted) as state:
+            if submitted and not agency.must_found(state):
+                agency.sync_clock(state, time())
             terms = agency.foundation_terms(state)
             if not submitted:
                 return foundation_page(terms)
@@ -92,6 +106,12 @@ def switch_agency():
         with game(app.config["GAME_DATABASE"], write=True) as state:
             if request.form.get("agencia_en_control") != state["player"]:
                 raise agency.AgencyError("La agencia al mando cambió. Revisa tu selección.")
+            actor = state["player"]
+            if not agency.must_found(state):
+                agency.sync_clock(state, time())
+            if state["player"] != actor or agency.must_found(state):
+                flash("La agencia al mando quebró antes del cambio solicitado.", "error")
+                return redirect(url_for("console", section="agencia"), code=303)
             agency.switch_agency(state, request.form.get("destino"))
             flash(f"Ahora diriges {state['agencies'][state['player']]['name']}.", "success")
     except agency.AgencyError as error:
@@ -118,6 +138,19 @@ def console(section):
     with game(app.config["GAME_DATABASE"]) as state:
         if agency.must_found(state):
             return redirect(url_for("foundation"))
+        if section == "plan" and (plan_id := request.args.get("plan_id")):
+            try:
+                plan = agency.pending_plan(state, plan_id, state["player"])
+            except agency.AgencyError as error:
+                return mission_console(state, section, error=str(error)), 404
+            return mission_console(state, section, draft={**plan["form"], "plan_id": plan_id})
+        if section == "calculos" and request.args.get("calculation") == "transfer":
+            try:
+                first = agency.number(request.args, "from_altitude", 180, 40000)
+                second = agency.number(request.args, "to_altitude", 180, 40000)
+            except agency.AgencyError as error:
+                return mission_console(state, section, error=str(error)), 400
+            return mission_console(state, section, transfer=earth_transfer(first, second))
         if section == "calculos" and request.args:
             try:
                 hours = agency.number(request.args, "horas", 1, 168, int)
@@ -149,9 +182,14 @@ def catalog():
 @app.post("/orden/<kind>")
 def order(kind):
     check_token(request.form.get("csrf", ""))
+    form = {**request.form, "objectives": request.form.getlist("objectives")}
+    if kind == "design":
+        form.pop("carga", None)
     section = request.form.get("seccion", "control")
     if section not in SECTIONS:
         abort(400)
+    if kind == "launch":
+        abort(404)
     try:
         with game(app.config["GAME_DATABASE"], write=True) as state:
             if agency.must_found(state):
@@ -160,34 +198,64 @@ def order(kind):
             if request.form.get("agencia_en_control") != actor:
                 flash("La orden no se aplicó: la agencia al mando cambió.", "error")
                 return redirect(url_for("console", section=section), code=303)
-            agency.sync_clock(state, time(), decide=app.config["BOT_DECISIONS"])
+            agency.sync_clock(state, time())
             if agency.must_found(state):
                 return redirect(url_for("foundation"), code=303)
             if state["player"] != actor:
                 flash("La orden no se aplicó: tu agencia quebró y otra tomó el mando.", "error")
                 return redirect(url_for("console", section=section), code=303)
             if kind == "preview":
-                plan = agency.flight_plan(state, request.form, preview=True)
+                agency.choice(request.form, "zona", agency.LAUNCH_SITES)
+                plan = agency.flight_plan(state, form, preview=True)
                 return mission_console(
-                    state, "plan", draft=request.form, preview=plan,
+                    state, "plan", draft=form, preview=plan,
                     encounters=agency.forecast(state, plan),
                     budget=agency.flight_evaluation(state, plan),
                 )
-            agency.action(state, kind, request.form)
+            agency.action(state, kind, form)
+            if kind == "save_plan":
+                flash("Planificación guardada como pendiente. Todavía no se ha reservado un vuelo.", "success")
+                section = "control"
             if kind == "identity":
                 flash("Identidad actualizada.", "success")
     except agency.AgencyError as error:
-        if kind in {"preview", "launch"}:
+        if kind in {"preview", "save_plan"}:
             with game(app.config["GAME_DATABASE"]) as state:
-                return mission_console(state, "plan", draft=request.form, error=str(error)), 400
+                return mission_console(state, "plan", draft=form, error=str(error)), 400
         if kind == "identity":
             with game(app.config["GAME_DATABASE"]) as state:
                 return mission_console(state, "agencia", draft=request.form, error=str(error)), 400
-        if kind == "design":
+        if kind in {"design", "design_payload"}:
             with game(app.config["GAME_DATABASE"]) as state:
-                return mission_console(state, "vehiculos", draft=request.form, error=str(error)), 400
+                editor = "vehiculos" if kind == "design" else "payloads"
+                return mission_console(state, editor, draft=request.form, error=str(error)), 400
         flash(str(error), "error")
     return redirect(url_for("console", section=section), code=303)
+
+
+@app.post("/prevision-orbital")
+def orbit_preview():
+    check_token(request.form.get("csrf", ""))
+    with game(app.config["GAME_DATABASE"]) as state:
+        if agency.must_found(state) or request.form.get("agencia_en_control") != state["player"]:
+            abort(409)
+        try:
+            target = agency.choice(request.form, "objetivo", agency.TARGETS)
+            site = agency.choice(request.form, "zona", agency.LAUNCH_SITES)
+            _, _, start = agency.launch_window(state, request.form)
+            orbit, body, travel, delta_v = agency.flight_geometry(request.form, target, start + 780)
+        except agency.AgencyError as error:
+            return {"error": str(error)}, 400
+        label, lat, lon, cadence = agency.LAUNCH_SITES[site]
+        return {
+            "site": {"name": label, "lat": lat, "lon": lon, "cadence": cadence},
+            "start": elapsed(start),
+            "body": map_body(body), "travel": elapsed(travel) if travel else None, "delta_v": delta_v,
+            "orbit": {"position": orbit.position(orbit.epoch),
+                      "quadrature": orbit.position(orbit.epoch + orbit.period / 4),
+                      "period": orbit.period, "altitude": orbit.altitude,
+                      "radius": orbit.body_radius} if orbit else None,
+        }
 
 
 @app.post("/reloj")
@@ -202,7 +270,7 @@ def clock():
         actor = state["player"]
         if request.headers.get("X-Agency-Context") != actor:
             abort(409, description="La agencia al mando cambió.")
-        agency.sync_clock(state, time(), decide=app.config["BOT_DECISIONS"])
+        agency.sync_clock(state, time())
         if agency.must_found(state):
             return "La agencia ha quebrado.", 409
         if state["player"] != actor:
@@ -214,8 +282,12 @@ def clock():
         "clock": render_template("_telemetry.html", panel="clock", **context),
         "telemetry": render_template("_telemetry.html", panel=section, **context),
     }
-    if section == "plan":
+    if section == "control":
+        response["launch_view"] = launch_camera.snapshot(state, request.args.get("vuelo"))
+    if section in {"plan", "map"}:
         response["orbit_view"] = orbital_view.snapshot(state)
+    if section == "plan":
+        response["flight_summary"] = render_template("_flight_summary.html", **context)
     return response
 
 

@@ -5,16 +5,20 @@
     const ctx = canvas.getContext("2d");
     const picker = root.querySelector("#orbital-picker");
     const details = root.querySelector("#orbital-details");
+    const surface = root.querySelector("#surface-probes");
     const notice = root.querySelector("#orbital-notice");
     const timeLabel = root.querySelector("#orbital-time");
     const center = root.querySelector("#celestial-center");
     const dateLabel = root.querySelector("#orbital-date");
     const scaleLabel = root.querySelector("#celestial-scale");
     const centerInfo = root.querySelector("#celestial-info");
+    const previewCenter = root.querySelector("#preview-center");
     const zoomOut = root.querySelector('[data-view="out"]');
     const zoomIn = root.querySelector('[data-view="in"]');
     const minZoom = .8, maxZoom = 1.3;
-    const colors = { own: "#82f4ed", rival: "#ffc585", external: "#c7baff", inactive: "#a3afbf" };
+    const colors = { own: getComputedStyle(root).getPropertyValue("--accent").trim(),
+        rival: "#ffc585", external: "#c7baff", inactive: "#a3afbf" };
+    let preview = null;
     const radians = Math.PI / 180;
     const format = new Intl.NumberFormat("es", { maximumFractionDigits: 2 });
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -36,7 +40,7 @@
     }
 
     function visibleObjects() {
-        return center.value === "Earth" ? data.objects : [];
+        return data.objects.filter(obj => obj.body === center.value);
     }
 
     function updateDetails() {
@@ -46,7 +50,7 @@
         const natural = Boolean(obj?.model);
         const factsShown = !obj ? [] : natural ? [
             ["Tipo", obj.kind],
-            ...(obj.parent ? [["Orbita alrededor de", data.bodies.find(({ id }) => id === obj.parent).name],
+            ...(obj.parent && obj.position ? [["Orbita alrededor de", data.bodies.find(({ id }) => id === obj.parent).name],
                 ["Distancia al centro", `${format.format(Math.round(Math.hypot(...obj.position) / 100) * 100)} km`]] : []),
             ...(obj.radius ? [["Radio medio (aprox.)", `${format.format(obj.radius)} km`]] : []),
             ...(obj.period ? [["Periodo", `${format.format(obj.period)} días`]] : []),
@@ -107,6 +111,17 @@
             notice.hidden = false;
         }
         updateDetails();
+        const labels = data.probes.filter(probe => probe.body === center.value)
+            .map(probe => `${probe.name} · ${probe.agency}${probe.inactive ? " · Inoperativa" : ""}`);
+        const list = surface.querySelector("ul");
+        if (labels.join("\n") !== Array.from(list.children, item => item.textContent).join("\n")) {
+            list.replaceChildren(...labels.map(label => {
+                const item = document.createElement("li");
+                item.textContent = label;
+                return item;
+            }));
+        }
+        surface.hidden = !labels.length;
     }
 
     function updateDate() {
@@ -182,7 +197,7 @@
     function paintObject(obj, project, radius, elapsed) {
         const selected = obj.id === picker.value;
         const angle = 2 * Math.PI * elapsed / obj.period;
-        const visualScale = (1 + 2.4 * obj.altitude / data.radius) / (data.radius + obj.altitude);
+        const visualScale = (1 + Math.min(1.7, 2.4 * obj.altitude / obj.radius)) / (obj.radius + obj.altitude);
         const along = project(obj.position).map(n => n * visualScale);
         const across = project(obj.quadrature).map(n => n * visualScale);
         const pointAt = (offset) => {
@@ -255,7 +270,7 @@
 
     function placeBodies(project, radius, extent) {
         const solar = center.value === "Sun";
-        const children = data.bodies.filter(body => body.parent === center.value);
+        const children = data.bodies.filter(body => body.parent === center.value && body.position);
         const distances = children.map(body => Math.hypot(...body.position));
         if (!distances.length) return;
         const minimum = Math.min(...distances), maximum = Math.max(...distances);
@@ -270,6 +285,40 @@
             markers.push({ id, group: "natural", color: body.color, selected: id === picker.value,
                 name: body.name, x, y: -y, depth: depth / radius });
         }
+    }
+
+    function paintPreview(project, radius) {
+        if (!preview) return;
+        const color = "#94ff99";
+        const {orbit, site} = preview;
+        ctx.save();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = ctx.fillStyle = color;
+        ctx.lineWidth = 1.5;
+        if (orbit && center.value === preview.body) {
+            const scale = radius * (1 + Math.min(1.7, 2.4 * orbit.altitude / orbit.radius)) / (orbit.radius + orbit.altitude);
+            const a = project(orbit.position), b = project(orbit.quadrature);
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            let visible = false;
+            for (let step = 0; step <= 120; step++) {
+                const angle = step * Math.PI / 60;
+                const [x, y, z] = a.map((v, i) => (v * Math.cos(angle) + b[i] * Math.sin(angle)) * scale);
+                const nextVisible = z >= 0 || Math.hypot(x, y) > radius;
+                if (nextVisible && visible) ctx.lineTo(x, -y);
+                else if (nextVisible) ctx.moveTo(x, -y);
+                visible = nextVisible;
+            }
+            ctx.stroke();
+        }
+        const lon = (site.lon + data.earth_rotation) * radians, lat = site.lat * radians;
+        const [x, y, z] = project([Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)]);
+        if (center.value === "Earth" && z > 0) {
+            ctx.beginPath();
+            ctx.arc(x * radius, -y * radius, 4, 0, 2 * Math.PI);
+            ctx.fill();
+        }
+        ctx.restore();
     }
 
     function draw(now) {
@@ -291,7 +340,7 @@
             globeDirty = false;
         }
         const age = Math.max(0, now - received);
-        // Only bridge normal clock updates; never let a stale feed keep moving.
+        // Interpola entre actualizaciones, sin prolongar una señal interrumpida.
         const elapsed = online && !reducedMotion.matches ? Math.min(age, 1000) * data.warp / 1000 : 0;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = 1;
@@ -299,6 +348,7 @@
         ctx.drawImage(globe, 0, 0);
         ctx.setTransform(w / width, 0, 0, h / height, w / 2, h / 2);
         markers = [];
+        paintPreview(project, radius);
         for (const obj of visibleObjects()) paintObject(obj, project, radius, elapsed);
         placeBodies(project, radius, viewport * .35 * camera.zoom);
         markers.sort((a, b) => a.depth - b.depth).forEach(paintMarker);
@@ -309,10 +359,10 @@
                 if (width >= 420 || marker.selected) ctx.fillText(marker.name, marker.x + 7, marker.y - 5);
             }
         }
-        const count = visibleObjects().length + data.bodies.filter(body => body.parent === center.value).length;
+        const count = visibleObjects().length + data.bodies.filter(body => body.parent === center.value && body.position).length;
         const label = `${currentBody().name} · ${count} en órbita · ${!online ? "Último estado" : data.warp ? `${data.warp}×` : "Pausa"}`;
         if (timeLabel.textContent !== label) timeLabel.textContent = label;
-        if (center.value === "Earth" && data.objects.length && online && data.warp &&
+        if (visibleObjects().length && online && data.warp &&
             age < 1000 && !reducedMotion.matches) requestDraw();
     }
 
@@ -349,12 +399,21 @@
         const body = currentBody();
         canvas.setAttribute("aria-label", `${body.name} y objetos en su entorno`);
         scaleLabel.textContent = body.id === "Sun" ? "Distancias heliocéntricas comprimidas; tamaños fuera de escala." :
-            "Distancias y tamaños ajustados. Los vuelos de agencia solo se simulan alrededor de la Tierra.";
+            "Distancias y tamaños ajustados para la visualización.";
         updatePicker();
         adjust(0, 0, 1);
     });
+    previewCenter?.addEventListener("click", () => {
+        center.value = preview.body;
+        center.dispatchEvent(new Event("change"));
+    });
     const feed = root.closest("[data-clock-url]");
     feed.addEventListener("orbit:sync", sync);
+    feed.addEventListener("orbit:preview", event => {
+        preview = event.detail;
+        if (previewCenter) previewCenter.disabled = !preview?.body;
+        requestDraw();
+    });
     feed.addEventListener("orbit:offline", () => {
         online = false;
         requestDraw();

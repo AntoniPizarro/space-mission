@@ -1,11 +1,12 @@
 from service.agency import for_sale, is_closed, valuation
 from service.celestial import bodies
+from service.flight_profiles import DESTINATIONS, map_body
 from service.orbits import EARTH_RADIUS_KM, Orbit
 from service.sim_date import simulated_date
 
 
 def snapshot(state):
-    """Authoritative circular-orbit state for the planner's display only."""
+    """Estado orbital y referencias visuales para el visor."""
     now = state["time"]
     objects = []
     for key, obj in state["objects"].items():
@@ -33,6 +34,7 @@ def snapshot(state):
             "kind": obj.get("kind", "Carga en órbita" if mission else "Objeto de catálogo"),
             "status": status,
             "altitude": orbit.altitude,
+            "body": map_body(orbit.body), "radius": orbit.body_radius,
             "inclination": orbit.inclination,
             "node": orbit.node,
             "speed": orbit.speed,
@@ -42,5 +44,16 @@ def snapshot(state):
         })
     instant = simulated_date(state).replace(microsecond=0)
     celestial, rotation = bodies(instant)
+    if not any(body["id"] == "Halley" for body in celestial):
+        body = DESTINATIONS["Halley"]
+        celestial = [*celestial, {"id": "Halley", "name": "Halley", "kind": "Cometa · referencia",
+                                  "radius": body.radius, "parent": "Sun", "position": None,
+                                  "color": "#c6c1ac", "model": "Destino del simulador; posición no disponible."}]
+    probes = []
+    for key, probe in state["probes"].items():
+        agency = state["agencies"][probe["owner"]]
+        probes.append({"id": key, "name": probe["name"], "body": map_body(probe["body"]),
+                       "agency": agency["name"], "inactive": is_closed(agency)})
     return {"time": now, "utc": instant.isoformat(), "warp": state["warp"], "radius": EARTH_RADIUS_KM,
+            "probes": probes,
             "objects": objects, "bodies": celestial, "earth_rotation": rotation}

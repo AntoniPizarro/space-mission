@@ -1,0 +1,12 @@
+<section class="card">
+    <h2>Cargas de catálogo</h2>
+    {% for id in rules.PAYLOAD_PRESETS %}
+    {% set payload = rules.catalog_payload(id) %}
+    <form class="stock-row" method="post" action="{{ url_for('order', kind='buy_payload') }}">
+        {{ fields() }}
+        <strong>{{ payload.name }}</strong>
+        <span>{{ payload.mass }} kg · Ø {{ payload.diameter }} × {{ payload.height }} m</span>
+        <button name="id" value="{{ id }}" aria-label="Comprar {{ payload.name }} por {{ payload.cost|credits }}">Comprar · {{ payload.cost|credits }}</button>
+    </form>
+    {% endfor %}
+</section>

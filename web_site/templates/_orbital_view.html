@@ -4,30 +4,9 @@
         <h2 id="orbital-view-title">Visor orbital en directo</h2>
         <p class="muted">Arrastra para girar. Selecciona un marcador o usa la lista para inspeccionarlo.</p>
     </header>
-    <div class="orbital-navigation">
-        <label class="orbital-picker">Cuerpo central
-            <select id="celestial-center" aria-controls="orbital-canvas">
-                <option value="Sun">Sistema solar · Sol</option>
-                <optgroup label="Planetas y planetas enanos">
-                    {% for body in orbit_snapshot.bodies if body.parent == "Sun" %}
-                    <option value="{{ body.id }}"{% if body.id == "Earth" %} selected{% endif %}>{{ body.name }}</option>
-                    {% endfor %}
-                </optgroup>
-                {% for parent in orbit_snapshot.bodies if parent.parent == "Sun" %}
-                {% set moons = orbit_snapshot.bodies|selectattr('parent', 'equalto', parent.id)|sort(attribute='name') %}
-                {% if moons %}
-                <optgroup label="Lunas · {{ parent.name }}">
-                    {% for moon in moons %}<option value="{{ moon.id }}">{{ moon.name }}</option>{% endfor %}
-                </optgroup>
-                {% endif %}
-                {% endfor %}
-            </select>
-        </label>
-        <p class="muted">Fecha simulada: <time id="orbital-date" datetime="{{ orbit_snapshot.utc }}">{{ orbit_snapshot.utc }}</time></p>
-    </div>
     <div class="orbital-layout">
         <div class="orbital-scene">
-            <canvas id="orbital-canvas" role="img" aria-label="Tierra y objetos en órbita"></canvas>
+            <canvas id="orbital-canvas" role="img" aria-label="Cuerpo seleccionado y objetos en órbita"></canvas>
             <p class="orbital-time" id="orbital-time">Reloj de la partida</p>
             <div class="orbital-controls" role="group" aria-label="Orientación y zoom del globo">
                 <button type="button" data-view="left" aria-label="Girar a la izquierda">←</button>
@@ -40,6 +19,26 @@
             </div>
         </div>
         <div class="orbital-inspector">
+            <label class="orbital-picker">Cuerpo central
+                <select id="celestial-center" aria-controls="orbital-canvas">
+                    <option value="Sun">Sistema solar · Sol</option>
+                    <optgroup label="Cuerpos alrededor del Sol">
+                        {% for body in orbit_snapshot.bodies if body.parent == "Sun" %}
+                        <option value="{{ body.id }}"{% if body.id == "Earth" %} selected{% endif %}>{{ body.name }}</option>
+                        {% endfor %}
+                    </optgroup>
+                    {% for parent in orbit_snapshot.bodies if parent.parent == "Sun" %}
+                    {% set moons = orbit_snapshot.bodies|selectattr('parent', 'equalto', parent.id)|sort(attribute='name') %}
+                    {% if moons %}
+                    <optgroup label="Lunas · {{ parent.name }}">
+                        {% for moon in moons %}<option value="{{ moon.id }}">{{ moon.name }}</option>{% endfor %}
+                    </optgroup>
+                    {% endif %}
+                    {% endfor %}
+                </select>
+            </label>
+            {% if section == "plan" %}<p><button type="button" id="preview-center" disabled>Mostrar destino del plan</button></p>{% endif %}
+            <p class="muted orbital-date">Fecha simulada: <time id="orbital-date" datetime="{{ orbit_snapshot.utc }}">{{ orbit_snapshot.utc }}</time></p>
             <ul class="orbital-legend" aria-label="Leyenda">
                 <li class="orbit-own">● Propios</li>
                 <li class="orbit-rival">◆ Rivales</li>
@@ -56,6 +55,10 @@
             </label>
             <div id="orbital-details" aria-live="polite">
                 <p class="muted">La ficha aparecerá al seleccionar un objeto.</p>
+            </div>
+            <div id="surface-probes" aria-live="polite" hidden>
+                <h3>Sondas en superficie</h3>
+                <ul class="compact-list"></ul>
             </div>
             <p id="orbital-notice" class="muted" role="status" hidden></p>
             <p id="celestial-scale" class="muted orbital-credit">Distancias y tamaños ajustados para su visualización.</p>

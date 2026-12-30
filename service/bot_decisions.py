@@ -1,12 +1,49 @@
 import json
-import logging
-from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection, HTTPException
-from threading import Lock
+from dataclasses import dataclass
+from http.client import HTTPConnection
 
 import config
 
-LOGGER = logging.getLogger(__name__)
+@dataclass(frozen=True)
+class UtilityProfile:
+    reserve: int
+    time_weight: float
+    margin_weight: float
+    deadline_weight: float
+
+
+UTILITY_PROFILES = {
+    "aurora": UtilityProfile(10_000, 2.0, 0.4, 0.5),
+    "meridiano": UtilityProfile(20_000, 0.5, 2.0, 1.0),
+    "zenit": UtilityProfile(15_000, 1.0, 0.9, 2.0),
+}
+
+
+def choose_by_utility(actor, now, options):
+    profile = UTILITY_PROFILES[actor]
+    best, best_score = "esperar", 0
+    for key in sorted(options):
+        if key == "esperar":
+            continue
+        option = options[key]
+        if (not option["affordable"] or option["reserve"] < profile.reserve
+                or option["rival_ahead"] or option["net_if_won"] <= 0
+                or option["encuentros_previstos"] or option["margen"] < 0):
+            continue
+        # Express the trade-offs in thousands of credits; cap bonuses so they
+        # cannot dominate the budget or reward indefinitely long deadlines.
+        slack_hours = (option["deadline"] - now - option["seconds"]) / 3600
+        if slack_hours < 0:
+            continue
+        score = (option["net_if_won"] / 1000
+                 + profile.margin_weight * min(option["margen"], 30) / 10
+                 + profile.deadline_weight * min(slack_hours, 4)
+                 - profile.time_weight * (option["seconds"] + option["espera_zona"]) / 3600)
+        if score > best_score:
+            best, best_score = key, score
+    return best
+
+
 SYSTEM = (
     "Diriges una agencia espacial en un juego y decides qué hacer en este turno. "
     "Los datos ya están calculados. Compara costes, beneficios, plazo y rivales de cada opción "
@@ -58,6 +95,7 @@ def decision_prompt(context, options):
 
 
 def choose_with_ollama(model, context, options):
+    config.validate_port("OLLAMA_PORT", config.OLLAMA_PORT)
     schema = {
         "type": "object",
         "properties": {"choice": {"type": "string", "enum": list(options)}},
@@ -89,33 +127,3 @@ def choose_with_ollama(model, context, options):
     if not isinstance(choice, str) or choice not in options:
         raise ValueError("Ollama eligió una opción no ofrecida.")
     return choice
-
-
-class OllamaDecisions:
-    def __init__(self, model):
-        config.validate_port("OLLAMA_PORT", config.OLLAMA_PORT)
-        self.model = model
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ollama-decisions")
-        self.pending = {}
-        self.lock = Lock()
-
-    def __call__(self, actor, scope, context, options, default):
-        """Return None to defer once; never wait for inference on the game thread."""
-        with self.lock:
-            if actor not in self.pending:
-                future = self.pool.submit(choose_with_ollama, self.model, context, options)
-                self.pending[actor] = (scope, future)
-                return None, "Ollama · consulta iniciada"
-            previous_scope, future = self.pending[actor]
-            if not future.done():
-                self.pending[actor] = (None, future)
-                return default, "reglas · respuesta no disponible a tiempo"
-            del self.pending[actor]
-            try:
-                choice = future.result()
-            except (HTTPException, OSError, ValueError) as error:
-                LOGGER.warning("No se pudo consultar Ollama para %s: %s", actor, error)
-                return default, "reglas · consulta fallida"
-            if previous_scope != scope or choice not in options:
-                return default, "reglas · respuesta obsoleta u opción ya no viable"
-            return choice, "Ollama"

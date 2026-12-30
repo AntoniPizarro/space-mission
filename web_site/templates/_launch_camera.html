@@ -1,0 +1,30 @@
+<section class="card launch-view" id="launch-view" aria-labelledby="launch-view-title">
+    <h2 id="launch-view-title">Cámara de lanzamiento</h2>
+    <div class="launch-layout">
+        <div class="launch-scene">
+            <canvas role="img" aria-label="Vista 3D del vuelo seleccionado"></canvas>
+            <p class="launch-notice" role="status" hidden></p>
+        </div>
+        <div>
+            <label class="orbital-picker">Vuelo
+                <select id="launch-flight">
+                    {% for flight in launch_view.flights %}
+                    <option value="{{ flight.id }}"{% if flight.id == launch_view.id %} selected{% endif %}>{{ flight.name }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <div class="launch-cameras" role="group" aria-label="Cámara">
+                {% for key, label in [('auto', 'Automática'), ('pad', 'Torre'), ('tracking', 'Seguimiento'), ('onboard', 'A bordo'), ('orbital', 'Orbital')] %}
+                <button type="button" data-camera="{{ key }}" aria-pressed="{{ 'true' if key == 'auto' else 'false' }}">{{ label }}</button>
+                {% endfor %}
+            </div>
+            <dl class="facts">
+                <div><dt>Fase</dt><dd data-launch-phase aria-live="polite">{{ launch_view.frames[0].label }}</dd></div>
+                <div><dt>Tiempo de vuelo</dt><dd data-launch-time>—</dd></div>
+                <div><dt>Altitud</dt><dd data-launch-altitude>—</dd></div>
+            </dl>
+            <noscript><p>La cámara requiere JavaScript. El estado del vuelo figura en la tabla de misiones.</p></noscript>
+        </div>
+    </div>
+    <script type="application/json" id="launch-snapshot" data-land-url="{{ url_for('static', filename='assets/earth-land.json') }}">{{ launch_view|tojson }}</script>
+</section>

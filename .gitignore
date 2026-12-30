@@ -15,3 +15,5 @@ instance/
 
 # Pesos locales de Ollama
 *.gguf
+create_model.bat
+Modelfile

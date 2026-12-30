@@ -29,7 +29,7 @@
             <p class="eyebrow">{{ part.programme }}</p>
             <h2>{{ part.name }}</h2>
             <dl class="facts part-facts">{{ real_facts(part) }}</dl>
-            <a href="{{ part.source }}">Ficha original: {{ part.name }}</a>
+            {% if part.source %}<a href="{{ part.source }}">Ficha original: {{ part.name }}</a>{% endif %}
         </li>
         {% endfor %}
     </ul>

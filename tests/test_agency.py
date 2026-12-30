@@ -1,6 +1,5 @@
 import json
 import re
-from concurrent.futures import Future
 from copy import deepcopy
 from datetime import datetime, timezone
 import unittest
@@ -11,9 +10,9 @@ from unittest.mock import patch
 from app import app
 from service.agency import (
     AgencyError, action, advance, compare_objects, flight_evaluation, flight_plan, forecast, found_agency,
-    initial_state, sync_clock, upgrade_state, valuation,
+    initial_state, launch_slot, sync_clock, upgrade_state, valuation,
 )
-from service.bot_decisions import OllamaDecisions, decision_prompt
+from service.bot_decisions import choose_by_utility, decision_prompt
 from service.calculations import resale_price
 from service.game_store import game
 from service.orbits import COLLISION_KM, Orbit, first_approach
@@ -28,12 +27,77 @@ def plan(**changes):
     }
 
 
+def add_reference_objects(state):
+    state["objects"].update(
+        atlas={"name": "Atlas-1", "orbit": vars(Orbit(420, 51.6, 0, 0, 780)), "remove": None, "mission": None},
+        vela={"name": "Vela-3", "orbit": vars(Orbit(610, 74, 90, 160, 0)), "remove": None, "mission": None,
+              "kind": "Residuo orbital"},
+    )
+
+
+class LaunchPlanningTests(unittest.TestCase):
+    def setUp(self):
+        self.state = initial_state()
+        self.player = self.state["agencies"][self.state["player"]]
+        self.design = {"nombre": "Alfa", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone"}
+        action(self.state, "design", self.design)
+
+    def test_plan_is_independent_and_requires_a_reason_to_cancel(self):
+        balance = self.player["balance"]
+        key = action(self.state, "save_plan", plan(zona="cabo"))
+        draft = self.state["plans"][key]
+        self.assertEqual((draft["status"], self.player["balance"]), ("pending", balance))
+        self.assertEqual(self.state["missions"], {})
+        self.assertEqual(launch_slot(self.state, "cabo", 0), 0)
+        with self.assertRaisesRegex(AgencyError, "tu agencia"):
+            action(self.state, "cancel_plan", {"id": key, "motivo": "tecnico"}, actor="aurora")
+        with self.assertRaisesRegex(AgencyError, "Escribe un motivo"):
+            action(self.state, "cancel_plan", {"id": key, "motivo": "otros", "detalle": " "})
+        action(self.state, "cancel_plan", {"id": key, "motivo": "otros", "detalle": "Revisión de la carga"})
+        self.assertEqual((draft["status"], draft["reason"]), ("cancelled", "Otros: Revisión de la carga"))
+        self.assertEqual(self.state["missions"], {})
+
+    def test_zone_is_shared_and_prelaunch_cancellation_releases_the_reservation(self):
+        action(self.state, "manufacture", {"id": "1"})
+        key = action(self.state, "save_plan", plan(zona="cabo"))
+        action(self.state, "schedule_plan", {"id": key, "aceptar": "si"})
+        mission_id, mission = next(iter(self.state["missions"].items()))
+        self.assertEqual((mission["start"], self.state["plans"][key]["status"]), (60, "scheduled"))
+        action(self.state, "design", self.design, actor="zenit")
+        rival_design = next(iter(self.state["agencies"]["zenit"]["designs"]))
+        action(self.state, "manufacture", {"id": rival_design}, actor="zenit")
+        rival = action(self.state, "save_plan", plan(zona="cabo", vehiculo=rival_design), actor="zenit")
+        with self.assertRaisesRegex(AgencyError, "no admite un despegue ahora"):
+            action(self.state, "launch_plan", {"id": rival}, actor="zenit")
+        self.assertEqual(launch_slot(self.state, "cabo", 60), 60 + 4 * 3600)
+        self.assertEqual(launch_slot(self.state, "kourou", 60), 60)
+        action(self.state, "abort", {"id": mission_id, "motivo": "meteorologia"})
+        self.assertEqual(self.state["plans"][key]["status"], "cancelled")
+        action(self.state, "launch_plan", {"id": rival, "aceptar": "si"}, actor="zenit")
+        self.assertEqual(self.state["plans"][rival]["status"], "launched")
+        launched_id = next(reversed(self.state["missions"]))
+        action(self.state, "abort", {"id": launched_id, "motivo": "tecnico"}, actor="zenit")
+        self.assertEqual(launch_slot(self.state, "cabo", 4 * 3600 - 1), 4 * 3600)
+
+    def test_zenit_can_plan_and_schedule_using_the_same_rules(self):
+        for rival in ("aurora", "meridiano"):
+            self.state["agencies"][rival]["next_turn"] = 6 * 3600
+        advance(self.state, 4 * 3600)
+        mission, = self.state["missions"].values()
+        scheduled = self.state["plans"][mission["plan_id"]]
+        self.assertEqual((scheduled["status"], scheduled["owner"], mission["site"]),
+                         ("scheduled", "zenit", "vandenberg"))
+        advance(self.state, 120)
+        self.assertEqual(scheduled["status"], "launched")
+
+
 class SimulationTests(unittest.TestCase):
     def setUp(self):
         self.state = initial_state()
         action(self.state, "design", {
             "nombre": "Alfa", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
         })
+        action(self.state, "manufacture", {"id": "1"})
 
     def test_insertion_and_six_simulated_hours_then_object_stays_in_orbit(self):
         action(self.state, "launch", plan())
@@ -60,14 +124,16 @@ class SimulationTests(unittest.TestCase):
         action(self.state, "launch", plan(objetivo="suborbital", altitud=""))
         advance(self.state, 900)
         self.assertEqual(self.state["missions"]["2"]["status"], "completed")
+        action(self.state, "manufacture", {"id": "1"})
         action(self.state, "launch", plan(altitud="2000", aceptar="si"))
         advance(self.state, 780)
         self.assertEqual(self.state["missions"]["3"]["status"], "flight")
         advance(self.state, 600)
         self.assertEqual(self.state["missions"]["3"]["status"], "failed")
-        self.assertEqual(set(self.state["objects"]), {"atlas", "vela"})
+        self.assertFalse(self.state["objects"])
 
     def test_warning_requires_confirmation_and_collision_pauses_warp_at_insertion(self):
+        add_reference_objects(self.state)
         risky = plan(fase="0")
         preview = forecast(self.state, flight_plan(self.state, risky))
         self.assertEqual(preview, [("Atlas-1", 780, 780)])
@@ -143,6 +209,7 @@ class SimulationTests(unittest.TestCase):
         action(self.state, "design", {
             "nombre": "Rival", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
         }, actor="meridiano")
+        action(self.state, "manufacture", {"id": "2"}, actor="meridiano")
         action(self.state, "launch", plan(vehiculo="2", nombre="Vuelo rival", altitud="440"), actor="meridiano")
         risky = plan(altitud="440")
         self.assertEqual(forecast(self.state, flight_plan(self.state, risky)), [("Vuelo rival", 780, 780)])
@@ -173,11 +240,11 @@ class SimulationTests(unittest.TestCase):
         quote = flight_evaluation(self.state, flight_plan(self.state, form, preview=True))
         self.assertEqual(quote["seconds"], 4500)
         self.assertEqual(quote["overhead"], 807)
-        self.assertEqual(quote["net_if_won"], 21193)
-        self.assertEqual(quote["net_without_prize"], -50807)
+        self.assertEqual(quote["net_if_won"], 71193)
+        self.assertEqual(quote["net_without_prize"], -807)
         self.assertEqual(quote["net_if_waiting_same_time"], -807)
-        self.assertEqual(quote["gain_vs_waiting_if_won"], 22000)
-        with self.assertRaisesRegex(AgencyError, "aceptado"):
+        self.assertEqual(quote["gain_vs_waiting_if_won"], 72000)
+        with self.assertRaisesRegex(AgencyError, "inscritas"):
             action(self.state, "launch", form)
         self.assertFalse(self.state["contracts"])
         advance(self.state, 7200)
@@ -186,6 +253,7 @@ class SimulationTests(unittest.TestCase):
         self.assertTrue(contested["rival_ahead"])
 
     def test_calculator_finds_a_future_impact_and_respects_retirement(self):
+        add_reference_objects(self.state)
         self.state["objects"]["vela"]["orbit"] = {
             "altitude": 420, "inclination": 40, "node": 0, "phase": 0, "epoch": 780,
         }
@@ -197,7 +265,7 @@ class SimulationTests(unittest.TestCase):
     def test_bot_uses_only_validated_choices_and_can_wait_without_spending(self):
         def wait(actor, scope, context, options, default):
             self.assertEqual(actor, "aurora")
-            self.assertEqual(options["volar_105_0"]["net_if_won"], 43817)
+            self.assertEqual(options["volar_105_0"]["net_if_won"], 35317)
             self.assertEqual(options["volar_105_0"]["encuentros_previstos"], 0)
             return "esperar", "modelo de prueba"
 
@@ -214,6 +282,7 @@ class BankruptcyTests(unittest.TestCase):
         action(self.state, "design", {
             "nombre": "Alfa", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
         })
+        action(self.state, "manufacture", {"id": "1"})
         action(self.state, "launch", plan())
 
     def bankrupt(self):
@@ -255,7 +324,7 @@ class BankruptcyTests(unittest.TestCase):
             "state": "open", "deadline": 1e6, "entries": {"horizonte": "assigned"}, "winner": None, "reopen": None,
         }
         mission = self.state["missions"]["2"]
-        mission.update(contract="observacion", contract_deadline=1e6)
+        mission.update(contract="observacion", contract_deadline=1e6, objectives={"observacion": 1e6})
         advance(self.state, 780)
         self.player.update(balance=645, upkeep_fraction=0)
         mission["end"] = 780 + 3606
@@ -264,6 +333,7 @@ class BankruptcyTests(unittest.TestCase):
         self.assertGreater(self.player["balance"], 150_000)
 
     def test_refounding_keeps_the_world_and_old_satellite_can_still_collide(self):
+        add_reference_objects(self.state)
         self.bankrupt()
         closed_at = self.state["time"]
         founded = self.refound()
@@ -277,6 +347,7 @@ class BankruptcyTests(unittest.TestCase):
         self.assertNotIn("2", self.state["objects"])
 
     def test_sale_price_drops_with_age_and_use_and_buyer_takes_control(self):
+        add_reference_objects(self.state)
         self.assertEqual(resale_price(50_000, 0, 0), 50_000)
         self.assertEqual(resale_price(50_000, 90 * 86400, 0), 25_000)
         self.assertEqual(resale_price(50_000, 0, 168 * 3600), 25_000)
@@ -324,44 +395,86 @@ class DecisionTests(unittest.TestCase):
         })
         action(state, "contract", {"contrato": "microgravedad"})
         advance(state, 7000, decide=capture)
+        action(state, "manufacture", {"id": "1"})
         action(state, "launch", plan(objetivo="suborbital", contrato="microgravedad"))
         advance(state, 200, decide=capture)
         self.assertIn("terminará 5 min antes que este vuelo", prompts["aurora"])
-        self.assertIn("Si no cobra: -28 183 §", prompts["aurora"])
+        self.assertIn("Si no cobra: -36 683 §", prompts["aurora"])
         advance(state, 3600, decide=capture)
         self.assertIn("ninguno con vuelo programado", prompts["meridiano"])
         self.assertEqual(prompts["meridiano"].count("Si cobra"), 1)
         self.assertIn("volar_420_90", prompts["meridiano"])
 
-    def test_pending_and_obsolete_responses_do_not_block_or_issue_an_order(self):
-        advisor = OllamaDecisions("test")
-        self.addCleanup(advisor.pool.shutdown)
-        future = Future()
-        options = {"esperar": {}, "volar": {}}
-        with patch.object(advisor.pool, "submit", return_value=future):
-            self.assertIsNone(advisor("bot", ("round",), {}, options, "volar")[0])
-            self.assertEqual(advisor("bot", ("round",), {}, options, "volar")[0], "volar")
-            future.set_result("esperar")
-            choice, source = advisor("bot", ("round",), {}, options, "volar")
-        self.assertEqual(choice, "volar")
-        self.assertIn("obsoleta", source)
+    def test_utility_personalities_and_stable_selection(self):
+        base = dict(affordable=True, reserve=30_000, rival_ahead=False, net_if_won=50_000,
+                    encuentros_previstos=0, deadline=36000, seconds=3600, espera_zona=0, margen=5)
+        options = {"rapido": base, "robusto": {**base, "margen": 30, "seconds": 7200, "espera_zona": 3600}}
+        self.assertEqual(choose_by_utility("aurora", 0, options), "rapido")
+        self.assertEqual(choose_by_utility("meridiano", 0, options), "robusto")
+        self.assertEqual(choose_by_utility("meridiano", 0, dict(reversed(list(options.items())))), "robusto")
+        self.assertEqual(choose_by_utility("zenit", 0, {"b": base, "a": base}), "a")
 
-    def test_valid_decision_and_unavailable_server(self):
-        advisor = OllamaDecisions("test")
-        self.addCleanup(advisor.pool.shutdown)
-        options = {"esperar": {}, "volar": {}}
-        good, bad = Future(), Future()
-        good.set_result("esperar")
-        bad.set_exception(TimeoutError("sin conexión"))
-        with patch.object(advisor.pool, "submit", side_effect=[good, bad]):
-            self.assertIsNone(advisor("bot", (1,), {}, options, "volar")[0])
-            self.assertEqual(advisor("bot", (1,), {}, options, "volar"), ("esperar", "Ollama"))
-            self.assertIsNone(advisor("bot", (2,), {}, options, "volar")[0])
-            with self.assertLogs("service.bot_decisions", level="WARNING"):
-                self.assertEqual(advisor("bot", (2,), {}, options, "volar"), ("volar", "reglas · consulta fallida"))
+    def test_utility_rejects_risks_and_unviable_contracts(self):
+        base = dict(affordable=True, reserve=30_000, rival_ahead=False, net_if_won=50_000,
+                    encuentros_previstos=0, deadline=36000, seconds=3600, espera_zona=0, margen=5)
+        for change in ({"rival_ahead": True}, {"deadline": 100}, {"encuentros_previstos": 1},
+                       {"reserve": 500}, {"net_if_won": 0}, {"affordable": False}):
+            with self.subTest(change=change):
+                self.assertEqual(choose_by_utility("zenit", 0, {"volar": {**base, **change}}), "esperar")
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_control_reports_the_end_of_bot_competition_without_stopping_the_clock(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "game.sqlite3"
+            with game(path, write=True) as state:
+                found_agency(state, {"nombre": "Pruebas", "emblema": "orbit", "color": "blue"})
+                for company in state["agencies"].values():
+                    if company["controller"] == "bot":
+                        company["balance"] = -1
+                advance(state, 60)
+                self.assertEqual(state["time"], 60)
+                self.assertEqual(state["player"], "horizonte")
+            with patch.dict(app.config, GAME_DATABASE=path):
+                page = app.test_client().get("/agencia/control").get_data(as_text=True)
+                self.assertIn("No quedan agencias bot operativas", page)
+
+    def test_planner_preview_save_and_cancel_flow(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "game.sqlite3"
+            with game(path, write=True) as state:
+                self.assertEqual(len(state["agencies"]) - 1, 3)
+                found_agency(state, {"nombre": "Pruebas", "emblema": "orbit", "color": "blue"})
+                action(state, "design", {
+                    "nombre": "Alfa", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
+                })
+            with patch.dict(app.config, {"GAME_DATABASE": path, "BOT_DECISIONS": None, "TESTING": True}):
+                client = app.test_client()
+                page = client.get("/agencia/plan").get_data(as_text=True)
+                fields = {
+                    **plan(zona="cabo"), "csrf": re.search(r'name="csrf" value="([^"]+)"', page)[1],
+                    "seccion": "plan", "agencia_en_control": "horizonte",
+                }
+                self.assertIn("Previsión de órbita en directo", page)
+                preview = client.post("/prevision-orbital", data=fields).json
+                self.assertEqual(preview["site"]["name"], "Cabo Cañaveral")
+                changed = client.post("/prevision-orbital", data={**fields, "altitud": 500}).json
+                self.assertGreater(changed["orbit"]["period"], preview["orbit"]["period"])
+                response = client.post("/orden/preview", data=fields)
+                self.assertIn("Evaluación", response.get_data(as_text=True))
+                with game(path) as state:
+                    self.assertFalse(state["plans"] or state["missions"])
+                page = client.post("/orden/save_plan", data=fields, follow_redirects=True)
+                self.assertEqual(page.request.path, "/agencia/control")
+                self.assertIn("Misión Alfa · Pendiente", page.get_data(as_text=True))
+                with game(path) as state:
+                    key, = state["plans"]
+                    self.assertFalse(state["missions"])
+                response = client.post("/orden/cancel_plan", follow_redirects=True, data={
+                    **fields, "seccion": "control", "id": key, "motivo": "otros", "detalle": "Revisión manual",
+                })
+                self.assertIn("Otros: Revisión manual", response.get_data(as_text=True))
+
     def test_foundation_persists_utc_and_old_saves_keep_their_elapsed_time(self):
         created = datetime(2026, 9, 2, 14, 30, tzinfo=timezone.utc)
         with TemporaryDirectory() as folder, patch.dict(
@@ -389,6 +502,7 @@ class ConsoleTests(unittest.TestCase):
             with game(path, write=True) as state:
                 del state["needs_foundation"]
                 state.update(wall=100, warp=100, utc_start=0)
+                add_reference_objects(state)
                 for key, orbit, owner in (("own", own_orbit, state["player"]), ("rival", rival_orbit, "aurora")):
                     state["objects"][key] = {
                         "name": f"Objeto {key}", "owner": owner, "orbit": vars(orbit), "mission": None, "remove": None,
@@ -431,7 +545,8 @@ class ConsoleTests(unittest.TestCase):
                 self.assertIn("Previsualización del vehículo", page)
                 self.assertIn("Prototipo anterior", page)
                 self.assertIn("Catálogo retirado", page)
-                self.assertIn("CubeSat 12U", page)
+                self.assertIn("data-launcher-limits", page)
+                self.assertNotIn('name="carga"', page)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
                 fields = {
                     "csrf": csrf, "seccion": "vehiculos", "nombre": "Nuevo Vega", "agencia_en_control": "horizonte",
@@ -443,11 +558,12 @@ class ConsoleTests(unittest.TestCase):
                 self.assertNotIn("Prototipo anterior", client.get("/agencia/plan").get_data(as_text=True))
                 self.assertEqual(client.post("/orden/design", data=fields).status_code, 303)
                 self.assertIn("Nuevo Vega", client.get("/agencia/plan").get_data(as_text=True))
-            with game(path) as state:
+            with game(path, write=True) as state:
                 design = state["agencies"][state["player"]]["designs"]["1"]
-                self.assertEqual((design["core"], design["upper"], design["payload"]), ("vega-p80", "ninguna", "ixpe"))
-                report = flight_plan(state, plan(objetivo="suborbital"), preview=True)
-                self.assertEqual((report["cost"], report["margin"]), (37_000, 41))
+                self.assertEqual(design, {"name": "Nuevo Vega", "core": "vega-p80", "upper": "ninguna"})
+                payload = action(state, "buy_payload", {"id": "telemetry_probe"})
+                report = flight_plan(state, plan(objetivo="suborbital", payload_unit=payload), preview=True)
+                self.assertEqual((report["cost"], report["margin"]), (45_500, 51.4))
 
     def test_foundation_validates_and_persists_identity_without_overwriting_a_save(self):
         with TemporaryDirectory() as folder, patch.dict(
@@ -495,6 +611,7 @@ class ConsoleTests(unittest.TestCase):
                     "nombre": "Diseño original", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
                 })
                 action(state, "contract", {"contrato": "observacion"})
+                action(state, "manufacture", {"id": "1"})
                 action(state, "launch", plan(contrato="observacion"))
                 advance(state, 780)
                 state["agencies"]["horizonte"]["balance"] = 800_000
@@ -540,7 +657,7 @@ class ConsoleTests(unittest.TestCase):
                 self.assertEqual(state["player"], "horizonte")
                 self.assertEqual(set(state["contracts"]["observacion"]["entries"]), {"horizonte", founded})
                 self.assertEqual(state["agencies"][founded]["name"], "Nueva")
-                self.assertEqual(len(state["agencies"]), 4)
+                self.assertEqual(len(state["agencies"]), 5)
 
     def test_active_bankruptcy_falls_back_to_another_owned_agency(self):
         with TemporaryDirectory() as folder:
@@ -585,6 +702,7 @@ class ConsoleTests(unittest.TestCase):
                     "nombre": "Alfa", "propulsor": "electron-s1", "etapa": "electron-s2", "carga": "capstone",
                 })
                 state["agencies"]["horizonte"]["balance"] = 50_300
+                action(state, "manufacture", {"id": "1"})
                 action(state, "launch", plan(horas="1"))
                 advance(state, 800)
                 state.update(wall=100, warp=1000)
@@ -662,12 +780,10 @@ class ConsoleTests(unittest.TestCase):
             tick = client.post("/reloj?seccion=orbita", headers={"X-Agency-Token": csrf, "X-Agency-Context": "horizonte"})
             self.assertEqual(tick.status_code, 200)
             self.assertIn("00:16:40", tick.json["clock"])
-            self.assertIn("Atlas-1", tick.json["telemetry"])
+            self.assertIn("No se rastrean objetos", tick.json["telemetry"])
             reopened = app.test_client()
-            for section in ("control", "plan", "vehiculos", "personal", "agencia", "acuerdos", "orbita"):
+            for section in ("control", "plan", "vehiculos", "personal", "agencia", "acuerdos", "orbita", "missions", "market", "map"):
                 page = reopened.get(f"/agencia/{section}")
                 self.assertEqual(page.status_code, 200)
                 self.assertIn("Alfa", page.get_data(as_text=True))
             self.assertIn("Aurora Orbital", reopened.get("/agencia/acuerdos").get_data(as_text=True))
-            query = "/agencia/calculos?primero=atlas&segundo=vela&horas=24"
-            self.assertIn("No se prevén encuentros", reopened.get(query).get_data(as_text=True))

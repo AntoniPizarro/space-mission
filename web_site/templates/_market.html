@@ -1,0 +1,33 @@
+<section class="card">
+    <h2>Unidades en venta</h2>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Ofertas de vehículos">
+        <table><thead><tr><th>Unidad</th><th>Agencia vendedora</th><th>Prestaciones anunciadas</th><th>Precio</th></tr></thead>
+        <tbody>
+        {% for id, offer in rules.market_vehicles(state).items() %}
+        <tr><th scope="row">{{ offer.name }}</th><td>{{ state.agencies[offer.owner].name }}</td>
+            <td>Capacidad: {{ offer.capacity }} pts · {{ 'Con inserción' if offer.orbital else 'Suborbital' }}
+                {% if offer.packed %}<small>Carga histórica incluida</small>
+                {% else %}<small>Cofia: {{ offer.limits.mass }} kg · Ø {{ offer.limits.diameter }} × {{ offer.limits.height }} m</small>{% endif %}</td>
+            <td>{% if offer.owner != state.player %}
+                <form method="post" action="{{ url_for('order', kind='buy_vehicle') }}">
+                    {{ fields() }}
+                    <input type="hidden" name="seller" value="{{ offer.owner }}">
+                    <input type="hidden" name="price" value="{{ offer.price }}">
+                    <button name="id" value="{{ id }}">Comprar · {{ offer.price|credits }}</button>
+                </form>
+                {% else %}{{ offer.price|credits }} · Oferta propia{% endif %}
+            </td></tr>
+        {% else %}<tr><td colspan="4">No hay unidades a la venta.</td></tr>{% endfor %}
+        </tbody></table>
+    </div>
+</section>
+{% include "_payload_catalog.html" %}
+<section class="card">
+    <h2>Liquidaciones orbitales</h2>
+    {% for id, object in state.objects.items() if rules.for_sale(state, object) %}
+    <form method="post" action="{{ url_for('order', kind='buy') }}" class="actions">
+        {{ fields() }}<span>{{ object.name }}</span>
+        <button name="id" value="{{ id }}">Comprar · {{ rules.valuation(state, object).price|credits }}</button>
+    </form>
+    {% else %}<p>No hay objetos orbitales en liquidación.</p>{% endfor %}
+</section>

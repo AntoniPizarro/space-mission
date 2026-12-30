@@ -1,0 +1,14 @@
+<section class="card">
+    <h2>Vuelos y planes de la agencia</h2>
+    <ul class="compact-list">
+        {% for flight in state.missions.values() if flight.owner == state.player and flight.status not in rules.FINISHED %}
+        <li>{{ flight.name }} <small>{{ rules.STATUS[flight.status] }}</small></li>
+        {% else %}
+        <li class="muted">No hay vuelos activos.</li>
+        {% endfor %}
+        {% for id, plan in state.plans.items() if plan.owner == state.player and plan.status == 'pending' %}
+        <li><a href="{{ url_for('console', section='plan', plan_id=id) }}">{{ plan.name }}</a> <small>Pendiente</small></li>
+        {% endfor %}
+    </ul>
+    <a href="{{ url_for('console', section='control') }}">Gestionar en Control de misión</a>
+</section>

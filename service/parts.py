@@ -16,6 +16,7 @@ VEGA = "https://www.esa.int/Enabling_Support/Space_Transportation/Launch_vehicle
 VEGA_C = "https://www.esa.int/Enabling_Support/Space_Transportation/Launch_vehicles/Vega-C"
 ARIANE = "https://www.esa.int/Enabling_Support/Space_Transportation/Launch_vehicles/Ariane_6"
 NASA = "https://science.nasa.gov/mission/"
+SATURN = "https://www.nasa.gov/history/saturn-v/"
 
 
 CORES = {
@@ -29,6 +30,8 @@ CORES = {
     "ariane6-llpm": Part("Ariane 6 · etapa principal", "ESA · Ariane 6", ARIANE,
                           (("Posición real", "Etapa principal del cuerpo central"),
                            ("Motor", "Vulcain 2.1")), 54_000, 105),
+    "saturn-v-sic": Part("Saturn V · S-IC", "NASA · Saturn V", SATURN,
+                       (("Posición real", "Primera etapa"), ("Motores", "5 F-1")), 130_000, 185),
 }
 
 UPPERS = {
@@ -48,6 +51,8 @@ UPPERS = {
                              (("Posición real", "Etapa superior"), ("Reencendido", "Sí")), 32_000, 62),
     "ariane6-ulpm": Part("Ariane 6 · etapa superior", "ESA · Ariane 6", ARIANE,
                           (("Motor", "Vinci"), ("Reencendido", "Sí")), 39_000, 72),
+    "saturn-v-sivb": Part("Saturn V · S-IVB", "NASA · Saturn V", SATURN,
+                        (("Posición real", "Tercera etapa"), ("Motor", "J-2")), 75_000, 115),
 }
 
 
@@ -82,16 +87,35 @@ PAYLOADS = {
     "europa-clipper": spacecraft("Europa Clipper", "europa-clipper", "14/10/2024", "Sobrevuelos de Europa", 43),
     "maven": spacecraft("MAVEN", "maven", "18/11/2013", "Atmósfera de Marte", 27),
     "osiris-rex": spacecraft("OSIRIS-REx", "osiris-rex", "08/09/2016", "Retorno de muestras de Bennu", 29),
+    "survey-relay": Part("Cartógrafo y enlace", "Módulo de juego", "", (("Equipo", "Cámara y antena"),), 8000, 18),
+    "surface-probe": Part("Sonda de superficie", "Módulo de juego", "", (("Equipo", "Módulo de descenso"),), 12000, 25),
 }
 
 NO_UPPER = "ninguna"
-DESIGN_SLOTS = (
-    ("carga", "payload", "Carga útil", PAYLOADS),
+LAUNCHER_SLOTS = (
     ("etapa", "upper", "Etapa superior", UPPERS),
     ("propulsor", "core", "Primera etapa", CORES),
 )
 
+# Envolventes de juego de las cofias asociadas a cada primera etapa: kg, diámetro y altura útiles.
+FAIRINGS = {
+    "electron-s1": (300, 1.05, 2.0), "vega-p80": (1500, 2.25, 3.8),
+    "vega-c-p120c": (2300, 2.60, 4.7), "ariane6-llpm": (10500, 4.50, 8.0),
+    "saturn-v-sic": (45000, 6.50, 10.0),
+}
+UPPER_MASS_LIMITS = {
+    "electron-s2": 300, "electron-kick": 200, "vega-z23": 1300, "vega-z9": 1500,
+    "vega-avum": 1600, "vega-c-z40": 2600, "vega-c-avum-plus": 2300,
+    "ariane6-ulpm": 11000, "saturn-v-sivb": 45000,
+}
+
+
+def launcher_limits(design):
+    mass, diameter, height = FAIRINGS[design["core"]]
+    return {"mass": min(mass, UPPER_MASS_LIMITS.get(design["upper"], mass)),
+            "diameter": diameter, "height": height}
+
 
 def current_design(design):
     return all(design.get(key) in parts or (key == "upper" and design.get(key) == NO_UPPER)
-               for _, key, _, parts in DESIGN_SLOTS)
+               for _, key, _, parts in LAUNCHER_SLOTS) and ("payload" not in design or design["payload"] in PAYLOADS)

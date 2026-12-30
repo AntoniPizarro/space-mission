@@ -1,0 +1,42 @@
+<div class="vehicle-workbench">
+    <form class="card" method="post" action="{{ url_for('order', kind='design_payload') }}" id="payload-design">
+        {{ fields() }}
+        <h2>Nuevo plano</h2>
+        <div class="fields">
+            <label>Nombre<input name="nombre" required maxlength="48" value="{{ draft.get('nombre', '') }}"></label>
+            {% for slot, (label, modules) in rules.MODULE_SLOTS.items() %}
+            <label>{{ label }}<select name="{{ slot }}" data-module aria-controls="payload-stats">
+                {% if slot not in rules.REQUIRED_SLOTS %}<option value="">Sin módulo</option>{% endif %}
+                {% for id, module in modules.items() %}
+                <option value="{{ id }}"{% if draft.get(slot) == id %} selected{% endif %}
+                        data-stats="{{ [module.mass, module.diameter, module.height, module.cost]|tojson }}">{{ module.name }} · {{ module.mass }} kg</option>
+                {% endfor %}
+            </select></label>
+            {% endfor %}
+        </div>
+        <button class="primary">Guardar plano</button>
+    </form>
+    <section class="card">
+        <h2>Estadísticas de la carga</h2>
+        <dl class="facts" id="payload-stats" aria-live="polite">
+            <div><dt>Masa</dt><dd data-mass>—</dd></div>
+            <div><dt>Diámetro plegado</dt><dd data-diameter>—</dd></div>
+            <div><dt>Altura plegada</dt><dd data-height>—</dd></div>
+            <div><dt>Coste por unidad</dt><dd data-cost>—</dd></div>
+        </dl>
+        <p class="muted">Los módulos se apilan. Se usa el diámetro mayor.</p>
+    </section>
+</div>
+<section class="card">
+    <h2>Planos de carga</h2>
+    {% for id, payload in state.payload_designs.items() %}
+    <form class="stock-row" method="post" action="{{ url_for('order', kind='manufacture_payload') }}">
+        {{ fields() }}
+        <strong>{{ payload.name }}</strong>
+        <span>{{ payload.mass }} kg · Ø {{ payload.diameter }} × {{ payload.height }} m</span>
+        <button name="id" value="{{ id }}" aria-label="Fabricar {{ payload.name }} por {{ payload.cost|credits }}">Fabricar · {{ payload.cost|credits }}</button>
+    </form>
+    {% else %}<p>Aún no hay planos de carga.</p>{% endfor %}
+</section>
+{% include "_payload_stock.html" %}
+{% include "_payload_catalog.html" %}

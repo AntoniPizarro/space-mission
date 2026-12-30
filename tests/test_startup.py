@@ -14,7 +14,7 @@ class StartupTests(unittest.TestCase):
             "FLASK_DEBUG": "1", "SPACE_MISSION_WEB_PORT": "8888",
             "SPACE_MISSION_API_PORT": "8889", "SPACE_MISSION_OLLAMA_MODEL": "ignored",
         }
-        with patch.dict(os.environ, legacy), patch.object(config, "OLLAMA_MODEL", None):
+        with patch.dict(os.environ, legacy):
             for entrypoint, port in (("app", 5000), ("server", 5500)):
                 with self.subTest(entrypoint=entrypoint), patch("flask.Flask.run") as run:
                     module = runpy.run_module(entrypoint, run_name="__main__")
@@ -23,14 +23,13 @@ class StartupTests(unittest.TestCase):
 
     def test_web_uses_module_configuration(self):
         with (
-            patch.multiple(config, WEB_PORT=8888, GAME_DATABASE="other.sqlite3", OLLAMA_MODEL="local:test"),
-            patch("service.bot_decisions.OllamaDecisions") as advisor,
+            patch.multiple(config, WEB_PORT=8888, GAME_DATABASE="other.sqlite3", OLLAMA_PORT=0),
+            patch("service.bot_decisions.HTTPConnection") as connect,
             patch("flask.Flask.run") as run,
         ):
             module = runpy.run_module("app", run_name="__main__")
             run.assert_called_once_with(host="127.0.0.1", port=8888, debug=False, load_dotenv=False)
-            advisor.assert_called_once_with("local:test")
-            self.assertIs(module["app"].config["BOT_DECISIONS"], advisor.return_value)
+            connect.assert_not_called()
             self.assertEqual(module["app"].config["GAME_DATABASE"], "other.sqlite3")
 
     def test_invalid_api_port_exits_before_starting_the_server(self):

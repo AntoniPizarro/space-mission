@@ -1,0 +1,10 @@
+<section class="card">
+    <h2>Inventario de cargas</h2>
+    {% for unit in state.payload_units.values() if unit.owner == state.player %}
+    <div class="stock-row">
+        <strong>{{ unit.payload.name }}</strong>
+        <span>{{ unit.payload.mass }} kg · Ø {{ unit.payload.diameter }} × {{ unit.payload.height }} m</span>
+        <span>{{ 'Reservada' if unit.reserved else 'Disponible' }}</span>
+    </div>
+    {% else %}<p>No hay unidades de carga en el almacén.</p>{% endfor %}
+</section>

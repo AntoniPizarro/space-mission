@@ -74,8 +74,30 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .palette-blue { color: #a7ccff; }
 .motto { color: var(--accent); overflow-wrap: anywhere; }
 .shell { max-width: 90rem; margin: auto; padding: 1rem clamp(.8rem, 3vw, 2rem); }
+.console-page { min-height: 100dvh; display: flex; flex-direction: column; }
+.console-page .shell { flex: 1; width: 100%; max-width: none; margin: 0; min-width: 0; }
+.console-page .masthead { padding-block: .7rem; background: var(--panel); border-top: 3px solid var(--accent); }
+.console-page :is(.card, .hud, .button, button, select, input, .tabs a) { border-radius: .18rem; }
+.console-page .warp button { padding: .3rem .55rem; }
+.console-page h1 { margin-top: 1rem; font-size: clamp(1.35rem, 2vw, 1.85rem); }
+.theme-gold { --accent: #ffda92; }
+.theme-violet { --accent: #d3b9ff; }
+.theme-blue { --accent: #a7ccff; }
+.planning-layout, .planning-sidebar { min-width: 0; }
+.planning-layout > .orbital-view { margin-top: 0; }
+.planning-sidebar > :first-child { margin-top: 1rem; }
+.compact-list { padding-inline-start: 1rem; margin: .4rem 0; }
+.stock-row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; padding: .55rem 0; border-top: 1px solid var(--line); }
+#destination-field { align-content: end; }
+@media (min-width: 65rem) {
+    .planning-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(19rem, 1fr); gap: 1rem; align-items: start; }
+    .planning-sidebar > :first-child { margin-top: 0; }
+}
 .foundation { max-width: 55rem; padding-top: clamp(1.5rem, 6vw, 4rem); }
 .foundation h1 { margin-top: .35rem; }
+.launch-plan + .launch-plan { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .65rem; }
+.launch-plan details { margin-top: .65rem; }
+[data-cancel-detail][hidden] { display: none; }
 .agency-portfolio { display: grid; gap: .5rem; list-style: none; padding: 0; }
 .agency-portfolio li {
     display: flex; flex-wrap: wrap; align-items: center; gap: .75rem;
@@ -157,23 +179,23 @@ legend { font-weight: 750; padding: 0; margin-bottom: .4rem; }
 .part-catalog { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .75rem; }
 .part-catalog .card { margin: 0; }
 .orbital-layout { display: grid; gap: 1rem; }
-.orbital-navigation { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem 1rem; }
-.orbital-navigation .orbital-picker { max-width: 22rem; }
+.orbital-date time { display: block; }
 #celestial-info { margin-bottom: .85rem; }
 .orbit-natural { color: #d5ddf3; }
 .orbital-scene {
     position: relative; min-width: 0; overflow: hidden;
     background: radial-gradient(ellipse at center, #101d35, #060c17 72%);
-    border: 1px solid var(--line); border-radius: .65rem;
+    border: 1px solid var(--line); border-radius: .18rem;
 }
 .orbital-scene canvas { display: block; width: 100%; height: clamp(16rem, 45vw, 29rem); cursor: grab; touch-action: none; }
+.console-page .orbital-scene canvas { height: clamp(17rem, 58dvh, 50rem); }
 .orbital-scene canvas:active { cursor: grabbing; }
 .orbital-time { position: absolute; top: .65rem; left: .75rem; font-size: .82rem; color: var(--muted); pointer-events: none; }
 .orbital-controls { display: flex; flex-wrap: wrap; gap: .3rem; padding: 0 .6rem .6rem; }
 .orbital-controls button { padding: .3rem .55rem; min-width: 2rem; }
 .orbital-inspector { min-width: 0; overflow-wrap: anywhere; }
 .orbital-legend { display: flex; flex-wrap: wrap; list-style: none; padding: 0; margin: 0 0 .85rem; gap: .35rem .7rem; font-size: .85rem; }
-.orbit-own { color: #82f4ed; }
+.orbit-own { color: var(--accent); }
 .orbit-rival { color: #ffc585; }
 .orbit-external { color: #c7baff; }
 .orbit-inactive { color: #a3afbf; }
@@ -184,6 +206,18 @@ legend { font-weight: 750; padding: 0; margin-bottom: .4rem; }
 .orbital-credit { font-size: .8rem; }
 @media (min-width: 52rem) {
     .orbital-layout { grid-template-columns: minmax(0, 2fr) minmax(14rem, 1fr); }
+}
+.launch-layout { display: grid; gap: 1rem; }
+.launch-layout > * { min-width: 0; }
+.launch-scene { position: relative; overflow: hidden; background: #060c17; border: 1px solid var(--line); }
+.launch-scene canvas { display: block; width: 100%; height: clamp(16rem, 52dvh, 44rem); }
+.launch-notice { position: absolute; left: .75rem; bottom: .75rem; margin: 0; padding: .3rem .55rem; background: var(--panel); }
+.launch-cameras { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .85rem; }
+.launch-cameras button { padding: .3rem .55rem; }
+.launch-cameras [aria-pressed=true] { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.launch-view .facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); }
+@media (min-width: 52rem) {
+    .launch-layout { grid-template-columns: minmax(0, 3fr) minmax(14rem, 1fr); }
 }
 .inline { display: inline-flex; gap: .45rem; align-items: center; }
 .table-wrap { overflow: auto; }
